@@ -1,0 +1,181 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    System,
+    Home,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NixModule {
+    pub id: String,
+    pub path: String,
+    pub rel_path: String,
+    pub name: String,
+    pub category: String,
+    pub description: String,
+    pub scope: Scope,
+    pub enabled: bool,
+    pub status: String, // "OK" | "Selected" | "Disabled" | "Error (Syntax)" | "Error (Eval)" | "Error (Build)"
+    pub last_dry_build: String,
+    pub error_line: Option<usize>,
+    pub error_message: Option<String>,
+    pub size_bytes: u64,
+    pub modified_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NixError {
+    pub item: String,
+    pub file: String,
+    pub phase: String, // "Syntax" | "Eval" | "Build" | "CLI"
+    pub message: String,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchResult {
+    pub attr_path: String,
+    pub pname: String,
+    pub version: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlakeHubResult {
+    pub org: String,
+    pub repo: String,
+    pub full_name: String,
+    pub latest_version: String,
+    pub description: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlakeInputPreview {
+    pub input_name: String,
+    pub flake_path: String,
+    pub original_content: String,
+    pub updated_content: String,
+    pub diff_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TemplateKind {
+    HomeModule,
+    SystemModule,
+    DevShell,
+    StandaloneFlake,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TemplateRequest {
+    pub kind: TemplateKind,
+    pub name: String,
+    pub rel_path: String,
+    pub packages: Vec<String>,
+    pub category: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TemplateResult {
+    pub module: NixModule,
+    pub content: String,
+    pub syntax_errors: Vec<NixError>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiffEntry {
+    pub name: String,
+    pub action: String, // "Added" | "Removed" | "Upgraded" | "Downgraded" | "Changed"
+    pub old_version: String,
+    pub new_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Generation {
+    pub id: u32,
+    pub date: String,
+    pub nixos_version: String,
+    pub kernel: String,
+    pub current: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoStatus {
+    pub path: String,
+    pub name: String,
+    pub branch: String,
+    pub lock_status: String,
+    pub lock_modified_at: Option<String>,
+    pub git_dirty_count: usize,
+    pub has_flake: bool,
+    pub has_lock: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitInfo {
+    pub status_porcelain: String,
+    pub diff: String,
+    pub dirty_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DryBuildResult {
+    pub success: bool,
+    pub module_hash: String,
+    pub errors: Vec<NixError>,
+    pub diffs: Vec<DiffEntry>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BisectResult {
+    pub culprits: Vec<String>,
+    pub errors: Vec<NixError>,
+    pub steps_taken: usize,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetectedTools {
+    pub nix_software_center: bool,
+    pub nixos_conf_editor: bool,
+    pub nix_gui: bool,
+    pub vscode: bool,
+    pub nh: bool,
+    pub nvd: bool,
+    pub nom: bool,
+    pub nixfmt: bool,
+    pub nixpkgs_fmt: bool,
+}
+
+pub struct AppState {
+    pub repo_path: Mutex<String>,
+    pub mock_mode: Mutex<bool>,
+    pub last_dry_build_passed: Mutex<bool>,
+    pub last_dry_build_hash: Mutex<String>,
+    pub mock_files: Mutex<HashMap<String, String>>,
+    pub mock_enabled: Mutex<HashMap<String, bool>>,
+    pub running_pid: Mutex<Option<u32>>,
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        let explicit_mock = std::env::args().any(|a| a == "--mock");
+        Self {
+            repo_path: Mutex::new(String::new()),
+            mock_mode: Mutex::new(explicit_mock),
+            last_dry_build_passed: Mutex::new(false),
+            last_dry_build_hash: Mutex::new(String::new()),
+            mock_files: Mutex::new(HashMap::new()),
+            mock_enabled: Mutex::new(HashMap::new()),
+            running_pid: Mutex::new(None),
+        }
+    }
+}

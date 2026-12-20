@@ -1,0 +1,612 @@
+mod bisect;
+mod errors;
+mod flakehub;
+mod generator;
+mod mock;
+mod models;
+mod nixcli;
+mod scanner;
+mod templates;
+
+use models::{
+    AppState, BisectResult, DetectedTools, DryBuildResult, FlakeHubResult, FlakeInputPreview,
+    Generation, GitInfo, NixModule, RepoStatus, Scope, SearchResult, TemplateRequest,
+    TemplateResult,
+};
+use std::fs;
+use std::path::{Path, PathBuf};
+use tauri::{AppHandle, Emitter, State};
+
+fn resolve_repo_file(repo: &str, path: &str) -> Result<PathBuf, String> {
+    if repo.trim().is_empty() {
+        return Err("No repository selected.".to_string());
+    }
+    let p = Path::new(path);
+    let full = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        Path::new(repo).join(p)
+    };
+    Ok(full)
+}
+
+#[tauri::command]
+fn get_mock_mode(state: State<AppState>) -> bool {
+    *state.mock_mode.lock().unwrap()
+}
+
+#[tauri::command]
+fn set_mock_mode(state: State<AppState>, enabled: bool) -> bool {
+    *state.mock_mode.lock().unwrap() = enabled;
+    enabled
+}
+
+#[tauri::command]
+async fn open_repo(state: State<'_, AppState>, path: String) -> Result<RepoStatus, String> {
+    if *state.mock_mode.lock().unwrap() {
+        *state.repo_path.lock().unwrap() = path;
+        *state.last_dry_build_passed.lock().unwrap() = false;
+        return Ok(mock::mock_repo_status());
+    }
+
+    let trimmed = path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("Repository path cannot be empty.".to_string());
+    }
+    let base = Path::new(&trimmed);
+    if !base.exists() || !base.is_dir() {
+        return Err(format!("Selected path is not a directory: {}", trimmed));
+    }
+    if !base.join("flake.nix").exists() {
+        return Err(format!(
+            "Selected directory does not contain a flake.nix: {}",
+            trimmed
+        ));
+    }
+
+    *state.repo_path.lock().unwrap() = trimmed.clone();
+    *state.last_dry_build_passed.lock().unwrap() = false;
+    nixcli::get_repo_status(&trimmed).await
+}
+
+#[tauri::command]
+async fn get_repo_status(state: State<'_, AppState>) -> Result<RepoStatus, String> {
+    if *state.mock_mode.lock().unwrap() {
+        return Ok(mock::mock_repo_status());
+    }
+    let path = state.repo_path.lock().unwrap().clone();
+    nixcli::get_repo_status(&path).await
+}
+
+#[tauri::command]
+fn scan_modules(state: State<AppState>) -> Result<Vec<NixModule>, String> {
+    if *state.mock_mode.lock().unwrap() {
+        return Ok(mock::mock_scan_modules(&state));
+    }
+    let path = state.repo_path.lock().unwrap().clone();
+    scanner::scan_modules(&path)
+}
+
+#[tauri::command]
+fn read_file(state: State<AppState>, path: String) -> Result<String, String> {
+    if *state.mock_mode.lock().unwrap() {
+        mock::init_mock_data(&state);
+        let files = state.mock_files.lock().unwrap();
+        if let Some(c) = files.get(&path) {
+            return Ok(c.clone());
+        }
+        let rel = path.strip_prefix("~/nixos-config/").unwrap_or(&path);
+        return files
+            .get(rel)
+            .cloned()
+            .ok_or_else(|| format!("Mock file not found: {}", path));
+    }
+    let repo = state.repo_path.lock().unwrap().clone();
+    let full = resolve_repo_file(&repo, &path)?;
+    fs::read_to_string(&full).map_err(|e| format!("Failed to read {}: {}", full.display(), e))
+}
+
+#[tauri::command]
+fn write_file(state: State<AppState>, path: String, content: String) -> Result<(), String> {
+    *state.last_dry_build_passed.lock().unwrap() = false;
+    if *state.mock_mode.lock().unwrap() {
+        let rel = path.strip_prefix("~/nixos-config/").unwrap_or(&path).to_string();
+        state.mock_files.lock().unwrap().insert(rel, content);
+        return Ok(());
+    }
+    let repo = state.repo_path.lock().unwrap().clone();
+    let full = resolve_repo_file(&repo, &path)?;
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::write(&full, content).map_err(|e| format!("Failed to write {}: {}", full.display(), e))
+}
+
+#[tauri::command]
+fn generate_imports(state: State<AppState>, modules: Vec<NixModule>) -> Result<String, String> {
+    *state.last_dry_build_passed.lock().unwrap() = false;
+    if *state.mock_mode.lock().unwrap() {
+        let mut enabled_map = state.mock_enabled.lock().unwrap();
+        for m in &modules {
+            enabled_map.insert(m.rel_path.clone(), m.enabled);
+        }
+        return Ok(generator::build_generated_imports_content(&modules));
+    }
+    let repo = state.repo_path.lock().unwrap().clone();
+    generator::write_generated_imports(&repo, &modules)
+}
+
+#[tauri::command]
+fn add_package_module(
+    state: State<AppState>,
+    pkg_name: String,
+    description: String,
+    scope: Scope,
+) -> Result<NixModule, String> {
+    let clean_name = pkg_name.trim().replace('/', "-");
+    let dir = match scope {
+        Scope::System => "apps/system",
+        Scope::Home => "apps/home",
+    };
+    let rel_path = format!("{}/{}.nix", dir, clean_name);
+    let body = match scope {
+        Scope::System => format!(
+            "# @name: {}\n# @category: Packages\n# @desc: {}\n# @scope: system\n{{ pkgs, ... }}:\n{{\n  environment.systemPackages = with pkgs; [\n    {}\n  ];\n}}\n",
+            clean_name, description, clean_name
+        ),
+        Scope::Home => format!(
+            "# @name: {}\n# @category: Packages\n# @desc: {}\n# @scope: home\n{{ pkgs, ... }}:\n{{\n  home.packages = with pkgs; [\n    {}\n  ];\n}}\n",
+            clean_name, description, clean_name
+        ),
+    };
+
+    *state.last_dry_build_passed.lock().unwrap() = false;
+
+    if *state.mock_mode.lock().unwrap() {
+        state
+            .mock_files
+            .lock()
+            .unwrap()
+            .insert(rel_path.clone(), body.clone());
+        state
+            .mock_enabled
+            .lock()
+            .unwrap()
+            .insert(rel_path.clone(), true);
+        return Ok(NixModule {
+            id: rel_path.clone(),
+            path: format!("~/nixos-config/{}", rel_path),
+            rel_path,
+            name: clean_name,
+            category: "Packages".to_string(),
+            description,
+            scope,
+            enabled: true,
+            status: "Selected".to_string(),
+            last_dry_build: "Not run".to_string(),
+            error_line: None,
+            error_message: None,
+            size_bytes: body.len() as u64,
+            modified_at: "2026-12-19 18:00:00".to_string(),
+        });
+    }
+
+    let repo = state.repo_path.lock().unwrap().clone();
+    if repo.trim().is_empty() {
+        return Err("No repository selected.".to_string());
+    }
+    let full = Path::new(&repo).join(&rel_path);
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::write(&full, &body).map_err(|e| e.to_string())?;
+
+    let meta = fs::metadata(&full).ok();
+    let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(body.len() as u64);
+    let modified_at = meta
+        .and_then(|m| m.modified().ok())
+        .map(scanner::format_system_time)
+        .unwrap_or_else(|| "-".to_string());
+
+    Ok(NixModule {
+        id: rel_path.clone(),
+        path: full.to_string_lossy().to_string(),
+        rel_path,
+        name: clean_name,
+        category: "Packages".to_string(),
+        description,
+        scope,
+        enabled: true,
+        status: "Selected".to_string(),
+        last_dry_build: "Not run".to_string(),
+        error_line: None,
+        error_message: None,
+        size_bytes,
+        modified_at,
+    })
+}
+
+#[tauri::command]
+async fn search_packages(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<Vec<SearchResult>, String> {
+    if *state.mock_mode.lock().unwrap() {
+        return Ok(mock::mock_search(&query));
+    }
+    nixcli::search_nixpkgs(&query).await
+}
+
+#[tauri::command]
+async fn run_dry_build(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    modules: Vec<NixModule>,
+) -> Result<DryBuildResult, String> {
+    if *state.mock_mode.lock().unwrap() {
+        {
+            let mut enabled_map = state.mock_enabled.lock().unwrap();
+            for m in &modules {
+                enabled_map.insert(m.rel_path.clone(), m.enabled);
+            }
+        }
+        let res = mock::mock_dry_build(&app, &state).await;
+        *state.last_dry_build_passed.lock().unwrap() = res.success;
+        *state.last_dry_build_hash.lock().unwrap() = res.module_hash.clone();
+        return Ok(res);
+    }
+
+    let repo = state.repo_path.lock().unwrap().clone();
+    let res = nixcli::run_dry_build(&app, &repo, &modules).await?;
+    *state.last_dry_build_passed.lock().unwrap() = res.success;
+    *state.last_dry_build_hash.lock().unwrap() = res.module_hash.clone();
+    Ok(res)
+}
+
+#[tauri::command]
+async fn run_bisect(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    modules: Vec<NixModule>,
+) -> Result<BisectResult, String> {
+    if *state.mock_mode.lock().unwrap() {
+        return Ok(mock::mock_bisect(&app, &state).await);
+    }
+    let repo = state.repo_path.lock().unwrap().clone();
+    bisect::run_bisect(&app, &repo, &modules).await
+}
+
+#[tauri::command]
+async fn run_switch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    modules: Vec<NixModule>,
+) -> Result<String, String> {
+    let passed = *state.last_dry_build_passed.lock().unwrap();
+    if !passed {
+        return Err("Switch blocked: run a passing Dry-Build first.".to_string());
+    }
+    let current_hash = generator::compute_modules_hash(&modules);
+    let last_hash = state.last_dry_build_hash.lock().unwrap().clone();
+    if !*state.mock_mode.lock().unwrap() && current_hash != last_hash {
+        return Err("Switch blocked: modules changed since last Dry-Build.".to_string());
+    }
+
+    if *state.mock_mode.lock().unwrap() {
+        let _ = app.emit("log-line", "[NixDock] Running mock nixos-rebuild switch...");
+        return Ok("Mock system switched successfully!".to_string());
+    }
+    let repo = state.repo_path.lock().unwrap().clone();
+    nixcli::run_switch(&app, &repo).await
+}
+
+#[tauri::command]
+async fn run_rollback(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    if *state.mock_mode.lock().unwrap() {
+        let _ = app.emit("log-line", "[NixDock] Rolling back to generation 141...");
+        return Ok("Rolled back to generation 141 (mock)".to_string());
+    }
+    nixcli::run_rollback(&app).await
+}
+
+#[tauri::command]
+async fn format_nix_code(state: State<'_, AppState>, content: String) -> Result<String, String> {
+    if *state.mock_mode.lock().unwrap() {
+        return Ok(content);
+    }
+    nixcli::format_nix(&content).await
+}
+
+#[tauri::command]
+async fn get_git_info(state: State<'_, AppState>) -> Result<GitInfo, String> {
+    if *state.mock_mode.lock().unwrap() {
+        return Ok(mock::mock_git_info());
+    }
+    let repo = state.repo_path.lock().unwrap().clone();
+    nixcli::get_git_info(&repo).await
+}
+
+#[tauri::command]
+async fn list_generations(state: State<'_, AppState>) -> Result<Vec<Generation>, String> {
+    if *state.mock_mode.lock().unwrap() {
+        return Ok(mock::mock_generations());
+    }
+    nixcli::list_generations().await
+}
+
+#[tauri::command]
+fn detect_tools(state: State<AppState>) -> DetectedTools {
+    if *state.mock_mode.lock().unwrap() {
+        return mock::mock_tools();
+    }
+    nixcli::detect_tools()
+}
+
+#[tauri::command]
+fn launch_external_tool(
+    state: State<AppState>,
+    tool: String,
+    arg: Option<String>,
+) -> Result<(), String> {
+    if *state.mock_mode.lock().unwrap() {
+        return Ok(());
+    }
+    let repo = state.repo_path.lock().unwrap().clone();
+    let mut cmd = std::process::Command::new(&tool);
+    if let Some(a) = arg {
+        cmd.arg(a);
+    }
+    if !repo.trim().is_empty() {
+        cmd.current_dir(&repo);
+    }
+    cmd.spawn()
+        .map_err(|e| format!("Failed to launch {}: {}", tool, e))?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn search_flakehub(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<Vec<FlakeHubResult>, String> {
+    if *state.mock_mode.lock().unwrap() {
+        return Ok(vec![FlakeHubResult {
+            org: "DeterminateSystems".to_string(),
+            repo: "nix-installer".to_string(),
+            full_name: "DeterminateSystems/nix-installer".to_string(),
+            latest_version: "0.28.0".to_string(),
+            description: "Install Nix and Determinate Nix".to_string(),
+            url: "https://flakehub.com/f/DeterminateSystems/nix-installer/*.tar.gz".to_string(),
+        }]);
+    }
+    flakehub::search_flakehub(&query).await
+}
+
+#[tauri::command]
+async fn inspect_flakehub(
+    state: State<'_, AppState>,
+    org: String,
+    repo: String,
+) -> Result<String, String> {
+    if *state.mock_mode.lock().unwrap() {
+        return Ok(format!("# FlakeHub: {}/{}\n\nMock README preview.", org, repo));
+    }
+    flakehub::inspect_flakehub(&org, &repo).await
+}
+
+#[tauri::command]
+fn preview_add_flakehub_input(
+    state: State<'_, AppState>,
+    org: String,
+    repo: String,
+    follows_nixpkgs: bool,
+) -> Result<FlakeInputPreview, String> {
+    let repo_path = state.repo_path.lock().unwrap().clone();
+    flakehub::preview_add_flakehub_input(&repo_path, &org, &repo, follows_nixpkgs)
+}
+
+#[tauri::command]
+fn apply_flake_input(state: State<'_, AppState>, updated_content: String) -> Result<(), String> {
+    let repo_path = state.repo_path.lock().unwrap().clone();
+    flakehub::apply_flake_input(&repo_path, &updated_content)
+}
+
+#[tauri::command]
+async fn create_from_template(
+    state: State<'_, AppState>,
+    request: TemplateRequest,
+) -> Result<TemplateResult, String> {
+    let repo_path = state.repo_path.lock().unwrap().clone();
+    templates::create_from_template(&repo_path, request).await
+}
+
+#[tauri::command]
+async fn run_flake_check(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    if *state.mock_mode.lock().unwrap() {
+        return Ok("Mock nix flake check --no-build passed".to_string());
+    }
+    let repo_path = state.repo_path.lock().unwrap().clone();
+    if repo_path.trim().is_empty() {
+        return Err("No repository selected.".to_string());
+    }
+    let _ = app.emit("log-line", format!("[NixDock] Running nix flake check --no-build in {}", repo_path));
+    let out = tokio::process::Command::new("nix")
+        .args(["flake", "check", "--no-build"])
+        .current_dir(&repo_path)
+        .output()
+        .await
+        .map_err(|e| format!("Failed to run nix flake check: {}", e))?;
+
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    if !stdout.is_empty() {
+        let _ = app.emit("log-line", stdout);
+    }
+    if !stderr.is_empty() {
+        let _ = app.emit("log-line", stderr.clone());
+    }
+    if out.status.success() {
+        Ok("nix flake check --no-build passed".to_string())
+    } else {
+        Err(if stderr.trim().is_empty() {
+            "nix flake check --no-build failed".to_string()
+        } else {
+            stderr
+        })
+    }
+}
+
+#[tauri::command]
+async fn nix_run_temp(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    flake_ref: String,
+    args: Vec<String>,
+    allow_unfree: bool,
+) -> Result<String, String> {
+    if *state.mock_mode.lock().unwrap() {
+        return Err("nix run is disabled in Mock Mode.".to_string());
+    }
+    let trimmed = flake_ref.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("Flake reference cannot be empty.".to_string());
+    }
+    if !nixcli::which_exists("nix") {
+        return Err("'nix' CLI is not available on PATH.".to_string());
+    }
+
+    let mut cmd = tokio::process::Command::new("nix");
+    cmd.arg("run");
+    if allow_unfree {
+        cmd.arg("--impure");
+        cmd.env("NIXPKGS_ALLOW_UNFREE", "1");
+    }
+    cmd.arg(&trimmed);
+    if !args.is_empty() {
+        cmd.arg("--");
+        for a in &args {
+            if !a.is_empty() {
+                cmd.arg(a);
+            }
+        }
+    }
+
+    let _ = app.emit(
+        "log-line",
+        format!(
+            "[nix run] Running: nix run {}{} {}",
+            if allow_unfree { "--impure " } else { "" },
+            trimmed,
+            if args.is_empty() {
+                "".to_string()
+            } else {
+                format!("-- {}", args.join(" "))
+            }
+        ),
+    );
+
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn nix run: {}", e))?;
+
+    if let Some(pid) = child.id() {
+        *state.running_pid.lock().unwrap() = Some(pid);
+    }
+
+    let mut err_buf = String::new();
+    if let Some(stdout) = child.stdout.take() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let mut reader = BufReader::new(stdout).lines();
+        let app_clone = app.clone();
+        tokio::spawn(async move {
+            while let Ok(Some(line)) = reader.next_line().await {
+                let _ = app_clone.emit("log-line", line);
+            }
+        });
+    }
+
+    if let Some(stderr) = child.stderr.take() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let mut reader = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = reader.next_line().await {
+            err_buf.push_str(&line);
+            err_buf.push('\n');
+            let _ = app.emit("log-line", line);
+        }
+    }
+
+    let status = child
+        .wait()
+        .await
+        .map_err(|e| format!("Failed waiting for nix run: {}", e))?;
+
+    *state.running_pid.lock().unwrap() = None;
+
+    if status.success() {
+        let _ = app.emit("log-line", "[nix run] Process exited cleanly (0).");
+        Ok(format!("nix run {} finished", trimmed))
+    } else {
+        let msg = err_buf
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("nix run exited with non-zero status")
+            .to_string();
+        Err(msg)
+    }
+}
+
+#[tauri::command]
+fn stop_nix_run(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let pid_opt = state.running_pid.lock().unwrap().take();
+    if let Some(pid) = pid_opt {
+        let _ = std::process::Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status();
+        let _ = app.emit("log-line", format!("[nix run] Sent SIGTERM to process {}", pid));
+        Ok(())
+    } else {
+        Err("No active nix run process.".to_string())
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(AppState::new())
+        .invoke_handler(tauri::generate_handler![
+            get_mock_mode,
+            set_mock_mode,
+            open_repo,
+            get_repo_status,
+            scan_modules,
+            read_file,
+            write_file,
+            generate_imports,
+            add_package_module,
+            search_packages,
+            run_dry_build,
+            run_bisect,
+            run_switch,
+            run_rollback,
+            format_nix_code,
+            get_git_info,
+            list_generations,
+            detect_tools,
+            launch_external_tool,
+            search_flakehub,
+            inspect_flakehub,
+            preview_add_flakehub_input,
+            apply_flake_input,
+            create_from_template,
+            run_flake_check,
+            nix_run_temp,
+            stop_nix_run,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

@@ -1,0 +1,229 @@
+import React, { useState, useRef, useEffect } from "react";
+import { useNixDockStore } from "../store";
+import { api } from "../api";
+
+export const MenuStrip: React.FC = () => {
+  const [openMenu, setOpenMenu] = useState<string | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  const {
+    darkMode,
+    toggleDarkMode,
+    mockMode,
+    toggleMockMode,
+    toggleBottomPanel,
+    rescan,
+    pickAndOpenRepo,
+    viewGeneratedImports,
+    setTemplateModalOpen,
+    setRunUriModalOpen,
+    tools,
+  } = useNixDockStore();
+
+  useEffect(() => {
+    const handler = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) {
+        setOpenMenu(null);
+      }
+    };
+    window.addEventListener("mousedown", handler);
+    return () => window.removeEventListener("mousedown", handler);
+  }, []);
+
+  const menuItemClass =
+    "w-full text-left px-3 py-1.5 text-xs hover:bg-[#0067c0] hover:text-white flex items-center justify-between gap-4";
+
+  return (
+    <div
+      ref={ref}
+      className="h-7 bg-[#f3f3f3] dark:bg-[#202020] border-b border-gray-300 dark:border-neutral-700 flex items-center px-2 select-none text-xs relative z-50"
+    >
+      <span className="font-semibold text-[#0067c0] mr-3 tracking-tight">
+        NixDock
+      </span>
+
+      {/* File */}
+      <div className="relative">
+        <button
+          onClick={() => setOpenMenu(openMenu === "file" ? null : "file")}
+          className="px-2 py-0.5 rounded-[4px] hover:bg-gray-200 dark:hover:bg-neutral-700"
+        >
+          File
+        </button>
+        {openMenu === "file" && (
+          <div className="absolute left-0 top-full mt-0.5 w-52 bg-white dark:bg-[#2b2b2b] border border-gray-300 dark:border-neutral-700 rounded-[4px] shadow-md py-1">
+            <button
+              className={menuItemClass}
+              onClick={async () => {
+                setOpenMenu(null);
+                await pickAndOpenRepo();
+              }}
+            >
+              <span>Open Flake Repo...</span>
+            </button>
+            <button
+              className={menuItemClass}
+              onClick={() => {
+                setOpenMenu(null);
+                setTemplateModalOpen(true);
+              }}
+            >
+              <span>New from Template...</span>
+            </button>
+            <button
+              className={menuItemClass}
+              onClick={() => {
+                rescan();
+                setOpenMenu(null);
+              }}
+            >
+              <span>Rescan *.nix</span>
+            </button>
+            <button
+              className={menuItemClass}
+              onClick={() => {
+                viewGeneratedImports();
+                setOpenMenu(null);
+              }}
+            >
+              <span>Save / View generated-imports.nix</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* View */}
+      <div className="relative">
+        <button
+          onClick={() => setOpenMenu(openMenu === "view" ? null : "view")}
+          className="px-2 py-0.5 rounded-[4px] hover:bg-gray-200 dark:hover:bg-neutral-700"
+        >
+          View
+        </button>
+        {openMenu === "view" && (
+          <div className="absolute left-0 top-full mt-0.5 w-52 bg-white dark:bg-[#2b2b2b] border border-gray-300 dark:border-neutral-700 rounded-[4px] shadow-md py-1">
+            <button
+              className={menuItemClass}
+              onClick={() => {
+                toggleDarkMode();
+                setOpenMenu(null);
+              }}
+            >
+              <span>Dark Mode</span>
+              <span>{darkMode ? "✓" : ""}</span>
+            </button>
+            <button
+              className={menuItemClass}
+              onClick={() => {
+                toggleBottomPanel();
+                setOpenMenu(null);
+              }}
+            >
+              <span>Toggle Output Panel</span>
+            </button>
+            <button
+              className={menuItemClass}
+              onClick={() => {
+                toggleMockMode();
+                setOpenMenu(null);
+              }}
+            >
+              <span>Demo / Mock Mode</span>
+              <span>{mockMode ? "✓" : ""}</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Tools */}
+      <div className="relative">
+        <button
+          onClick={() => setOpenMenu(openMenu === "tools" ? null : "tools")}
+          className="px-2 py-0.5 rounded-[4px] hover:bg-gray-200 dark:hover:bg-neutral-700"
+        >
+          Tools
+        </button>
+        {openMenu === "tools" && (
+          <div className="absolute left-0 top-full mt-0.5 w-56 bg-white dark:bg-[#2b2b2b] border border-gray-300 dark:border-neutral-700 rounded-[4px] shadow-md py-1">
+            <button
+              disabled={!tools?.nix_software_center}
+              className={`${menuItemClass} disabled:opacity-40`}
+              onClick={() => {
+                api.launchExternalTool("nix-software-center");
+                setOpenMenu(null);
+              }}
+            >
+              <span>Nix Software Center</span>
+              {!tools?.nix_software_center && <span className="text-[10px]">N/A</span>}
+            </button>
+            <button
+              disabled={!tools?.nixos_conf_editor}
+              className={`${menuItemClass} disabled:opacity-40`}
+              onClick={() => {
+                api.launchExternalTool("nixos-conf-editor");
+                setOpenMenu(null);
+              }}
+            >
+              <span>NixOS Conf Editor</span>
+              {!tools?.nixos_conf_editor && <span className="text-[10px]">N/A</span>}
+            </button>
+            <button
+              disabled={!tools?.nix_gui}
+              className={`${menuItemClass} disabled:opacity-40`}
+              onClick={() => {
+                api.launchExternalTool("nix-gui");
+                setOpenMenu(null);
+              }}
+            >
+              <span>nix-gui</span>
+              {!tools?.nix_gui && <span className="text-[10px]">N/A</span>}
+            </button>
+            <div className="my-1 border-t border-gray-200 dark:border-neutral-700" />
+            <button
+              className={menuItemClass}
+              onClick={() => {
+                api.launchExternalTool("x-terminal-emulator");
+                setOpenMenu(null);
+              }}
+            >
+              <span>Open Terminal in Repo</span>
+            </button>
+            <button
+              className={menuItemClass}
+              onClick={() => {
+                setOpenMenu(null);
+                setRunUriModalOpen(true);
+              }}
+            >
+              <span>Run from GitHub / URI...</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Help */}
+      <div className="relative">
+        <button
+          onClick={() => setOpenMenu(openMenu === "help" ? null : "help")}
+          className="px-2 py-0.5 rounded-[4px] hover:bg-gray-200 dark:hover:bg-neutral-700"
+        >
+          Help
+        </button>
+        {openMenu === "help" && (
+          <div className="absolute left-0 top-full mt-0.5 w-60 bg-white dark:bg-[#2b2b2b] border border-gray-300 dark:border-neutral-700 rounded-[4px] shadow-md p-2 text-xs">
+            <div className="font-semibold mb-1">NixDock v0.1.0</div>
+            <p className="text-gray-600 dark:text-neutral-400 leading-relaxed">
+              Modular NixOS Flake manager on top of a single root{" "}
+              <code>flake.nix</code> &amp; <code>flake.lock</code>.
+            </p>
+          </div>
+        )}
+      </div>
+
+      {mockMode && (
+        <span className="ml-auto px-2 py-0.5 rounded-[4px] bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 text-[11px] font-medium">
+          Mock Mode
+        </span>
+      )}
+    </div>
+  );
+};

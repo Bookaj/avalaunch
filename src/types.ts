@@ -1,0 +1,130 @@
+export type Scope = "system" | "home";
+
+export interface NixModule {
+  id: string;
+  path: string;
+  rel_path: string;
+  name: string;
+  category: string;
+  description: string;
+  scope: Scope;
+  enabled: boolean;
+  status: string;
+  last_dry_build: string;
+  error_line: number | null;
+  error_message: string | null;
+  size_bytes: number;
+  modified_at: string;
+}
+
+export interface NixError {
+  item: string;
+  file: string;
+  phase: "Syntax" | "Eval" | "Build" | "CLI" | string;
+  message: string;
+  line: number;
+}
+
+export interface SearchResult {
+  attr_path: string;
+  pname: string;
+  version: string;
+  description: string;
+}
+
+export interface FlakeHubResult {
+  org: string;
+  repo: string;
+  full_name: string;
+  latest_version: string;
+  description: string;
+  url: string;
+}
+
+export interface FlakeInputPreview {
+  input_name: string;
+  flake_path: string;
+  original_content: string;
+  updated_content: string;
+  diff_text: string;
+}
+
+export type TemplateKind =
+  | "home_module"
+  | "system_module"
+  | "dev_shell"
+  | "standalone_flake";
+
+export interface TemplateRequest {
+  kind: TemplateKind;
+  name: string;
+  rel_path: string;
+  packages: string[];
+  category: string;
+  description: string;
+}
+
+export interface TemplateResult {
+  module: NixModule;
+  content: string;
+  syntax_errors: NixError[];
+}
+
+export interface DiffEntry {
+  name: string;
+  action: "Added" | "Removed" | "Upgraded" | "Downgraded" | "Changed" | string;
+  old_version: string;
+  new_version: string;
+}
+
+export interface Generation {
+  id: number;
+  date: string;
+  nixos_version: string;
+  kernel: string;
+  current: boolean;
+}
+
+export interface RepoStatus {
+  path: string;
+  name: string;
+  branch: string;
+  lock_status: string;
+  lock_modified_at: string | null;
+  git_dirty_count: number;
+  has_flake: boolean;
+  has_lock: boolean;
+}
+
+export interface GitInfo {
+  status_porcelain: string;
+  diff: string;
+  dirty_count: number;
+}
+
+export interface DryBuildResult {
+  success: boolean;
+  module_hash: string;
+  errors: NixError[];
+  diffs: DiffEntry[];
+  summary: string;
+}
+
+export interface BisectResult {
+  culprits: string[];
+  errors: NixError[];
+  steps_taken: number;
+  summary: string;
+}
+
+export interface DetectedTools {
+  nix_software_center: boolean;
+  nixos_conf_editor: boolean;
+  nix_gui: boolean;
+  vscode: boolean;
+  nh: boolean;
+  nvd: boolean;
+  nom: boolean;
+  nixfmt: boolean;
+  nixpkgs_fmt: boolean;
+}

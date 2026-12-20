@@ -1,0 +1,664 @@
+import { create } from "zustand";
+import { api } from "./api";
+import type {
+  DetectedTools,
+  DiffEntry,
+  FlakeHubResult,
+  FlakeInputPreview,
+  Generation,
+  GitInfo,
+  NixError,
+  NixModule,
+  RepoStatus,
+  Scope,
+  SearchResult,
+  TemplateRequest,
+} from "./types";
+
+const REPO_STORAGE_KEY = "nixdock_repo_path";
+
+export type CenterTab = "modules" | "search" | "flakehub" | "diff";
+export type BottomTab = "errors" | "log" | "git";
+export type EditorMode =
+  | "module"
+  | "generated"
+  | "git"
+  | "flakehub_inspect"
+  | "flakehub_diff";
+
+interface NixDockState {
+  darkMode: boolean;
+  mockMode: boolean;
+  repoStatus: RepoStatus | null;
+  modules: NixModule[];
+  selectedModuleId: string | null;
+  editorContent: string;
+  originalContent: string;
+  editorDirty: boolean;
+  editorMode: EditorMode;
+  jumpToLine: number | null;
+
+  centerTab: CenterTab;
+  bottomTab: BottomTab;
+  bottomOpen: boolean;
+
+  searchQuery: string;
+  searchResults: SearchResult[];
+  searching: boolean;
+
+  flakeHubQuery: string;
+  flakeHubResults: FlakeHubResult[];
+  flakeHubSearching: boolean;
+  pendingFlakeInput: FlakeInputPreview | null;
+  templateModalOpen: boolean;
+  runUriModalOpen: boolean;
+  nixRunActive: boolean;
+  allowUnfree: boolean;
+
+  errors: NixError[];
+  diffs: DiffEntry[];
+  logs: string[];
+  gitInfo: GitInfo;
+  generations: Generation[];
+  tools: DetectedTools | null;
+
+  dryBuildPassed: boolean;
+  lastDryBuildText: string;
+  busy: boolean;
+
+  init: () => Promise<void>;
+  pickAndOpenRepo: () => Promise<void>;
+  openRepoPath: (path: string) => Promise<void>;
+  toggleDarkMode: () => void;
+  toggleMockMode: () => Promise<void>;
+  toggleBottomPanel: () => void;
+  setCenterTab: (tab: CenterTab) => void;
+  setBottomTab: (tab: BottomTab) => void;
+
+  rescan: () => Promise<void>;
+  selectModule: (id: string) => Promise<void>;
+  toggleModuleEnabled: (id: string) => void;
+  setEditorContent: (val: string) => void;
+  saveEditor: () => Promise<void>;
+  discardEditor: () => void;
+  formatEditor: () => Promise<void>;
+  viewGeneratedImports: () => Promise<void>;
+  viewGitDiffInEditor: () => Promise<void>;
+
+  runSearch: (q: string) => Promise<void>;
+  addPackageAsModule: (pkg: SearchResult, scope: Scope) => Promise<void>;
+
+  searchFlakeHub: (q: string) => Promise<void>;
+  inspectFlakeHub: (org: string, repo: string) => Promise<void>;
+  previewAddFlakeHubInput: (org: string, repo: string, followsNixpkgs: boolean) => Promise<void>;
+  confirmApplyFlakeInput: () => Promise<void>;
+  cancelPendingFlakeInput: () => void;
+
+  setTemplateModalOpen: (open: boolean) => void;
+  createFromTemplate: (req: TemplateRequest, runCheck: boolean) => Promise<void>;
+
+  setRunUriModalOpen: (open: boolean) => void;
+  setAllowUnfree: (allow: boolean) => void;
+  runTemporary: (flakeRef: string, args?: string[], allowUnfreeOverride?: boolean) => Promise<void>;
+  stopTemporaryRun: () => Promise<void>;
+
+  runDryBuild: () => Promise<void>;
+  runBisect: () => Promise<void>;
+  runSwitch: () => Promise<void>;
+  runRollback: () => Promise<void>;
+  goToErrorLine: (file: string, line: number) => Promise<void>;
+  pushCliError: (item: string, err: unknown) => void;
+}
+
+export const useNixDockStore = create<NixDockState>((set, get) => ({
+  darkMode: false,
+  mockMode: false,
+  repoStatus: null,
+  modules: [],
+  selectedModuleId: null,
+  editorContent: "",
+  originalContent: "",
+  editorDirty: false,
+  editorMode: "module",
+  jumpToLine: null,
+
+  centerTab: "modules",
+  bottomTab: "errors",
+  bottomOpen: true,
+
+  searchQuery: "",
+  searchResults: [],
+  searching: false,
+
+  flakeHubQuery: "",
+  flakeHubResults: [],
+  flakeHubSearching: false,
+  pendingFlakeInput: null,
+  templateModalOpen: false,
+  runUriModalOpen: false,
+  nixRunActive: false,
+  allowUnfree: false,
+
+  errors: [],
+  diffs: [],
+  logs: [],
+  gitInfo: { status_porcelain: "", diff: "", dirty_count: 0 },
+  generations: [],
+  tools: null,
+
+  dryBuildPassed: false,
+  lastDryBuildText: "Not run",
+  busy: false,
+
+  pushCliError: (item: string, err: unknown) => {
+    const msg = err instanceof Error ? err.message : String(err);
+    set((s) => ({
+      errors: [
+        ...s.errors,
+        {
+          item,
+          file: "flake.nix",
+          phase: "CLI",
+          message: msg,
+          line: 1,
+        },
+      ],
+      logs: [...s.logs, `[Error] ${item}: ${msg}`],
+      bottomOpen: true,
+      bottomTab: "errors",
+    }));
+  },
+
+  init: async () => {
+    await api.subscribeLogs((line) => {
+      set((s) => ({ logs: [...s.logs, line] }));
+    });
+    const [mockMode, tools] = await Promise.all([
+      api.getMockMode(),
+      api.detectTools(),
+    ]);
+    set({ mockMode, tools });
+
+    if (mockMode) {
+      await get().openRepoPath("~/nixos-config");
+      return;
+    }
+
+    const saved =
+      typeof localStorage !== "undefined"
+        ? localStorage.getItem(REPO_STORAGE_KEY)
+        : null;
+
+    if (saved) {
+      await get().openRepoPath(saved);
+    } else if (api.isTauri()) {
+      await get().pickAndOpenRepo();
+    }
+  },
+
+  pickAndOpenRepo: async () => {
+    try {
+      const selected = await api.pickRepoDirectory();
+      if (!selected) return;
+      await get().openRepoPath(selected);
+    } catch (e) {
+      get().pushCliError("open_repo", e);
+    }
+  },
+
+  openRepoPath: async (path: string) => {
+    try {
+      const repoStatus = await api.openRepo(path);
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(REPO_STORAGE_KEY, repoStatus.path);
+      }
+      set({
+        repoStatus,
+        errors: [],
+        selectedModuleId: null,
+        editorContent: "",
+        originalContent: "",
+        editorDirty: false,
+      });
+      await get().rescan();
+    } catch (e) {
+      if (typeof localStorage !== "undefined") {
+        localStorage.removeItem(REPO_STORAGE_KEY);
+      }
+      set({ repoStatus: null, modules: [] });
+      get().pushCliError("open_repo", e);
+    }
+  },
+
+  toggleDarkMode: () => {
+    set((s) => {
+      const next = !s.darkMode;
+      if (typeof document !== "undefined") {
+        document.documentElement.classList.toggle("dark", next);
+      }
+      return { darkMode: next };
+    });
+  },
+
+  toggleMockMode: async () => {
+    const next = await api.setMockMode(!get().mockMode);
+    set({ mockMode: next, errors: [], modules: [], repoStatus: null });
+    if (next) {
+      await get().openRepoPath("~/nixos-config");
+    } else {
+      const saved =
+        typeof localStorage !== "undefined"
+          ? localStorage.getItem(REPO_STORAGE_KEY)
+          : null;
+      if (saved) await get().openRepoPath(saved);
+    }
+  },
+
+  toggleBottomPanel: () => set((s) => ({ bottomOpen: !s.bottomOpen })),
+  setCenterTab: (tab) => set({ centerTab: tab }),
+  setBottomTab: (tab) => set({ bottomTab: tab, bottomOpen: true }),
+
+  rescan: async () => {
+    try {
+      const [modules, repoStatus] = await Promise.all([
+        api.scanModules(),
+        api.getRepoStatus(),
+      ]);
+      set({ modules, repoStatus });
+
+      // Refresh git info and generations without failing scan if git/nixos-rebuild isn't present
+      api
+        .getGitInfo()
+        .then((gitInfo) => set({ gitInfo }))
+        .catch((e) => get().pushCliError("git", e));
+
+      api
+        .listGenerations()
+        .then((generations) => set({ generations }))
+        .catch((e) => {
+          set((s) => ({
+            logs: [...s.logs, `[Generations] ${String(e)}`],
+          }));
+        });
+
+      if (modules.length > 0 && !get().selectedModuleId) {
+        await get().selectModule(modules[0].id);
+      }
+    } catch (e) {
+      get().pushCliError("scan_modules", e);
+    }
+  },
+
+  selectModule: async (id: string) => {
+    const mod = get().modules.find((m) => m.id === id);
+    if (!mod) return;
+    try {
+      const content = await api.readFile(mod.path);
+      set({
+        selectedModuleId: id,
+        editorContent: content,
+        originalContent: content,
+        editorDirty: false,
+        editorMode: "module",
+        jumpToLine: mod.error_line ?? null,
+      });
+    } catch (e) {
+      get().pushCliError(mod.rel_path, e);
+    }
+  },
+
+  toggleModuleEnabled: (id: string) => {
+    set((s) => ({
+      dryBuildPassed: false,
+      modules: s.modules.map((m) =>
+        m.id === id
+          ? {
+              ...m,
+              enabled: !m.enabled,
+              status: !m.enabled ? "Selected" : "Disabled",
+            }
+          : m
+      ),
+    }));
+  },
+
+  setEditorContent: (val: string) => {
+    set((s) => ({
+      editorContent: val,
+      editorDirty: val !== s.originalContent,
+    }));
+  },
+
+  saveEditor: async () => {
+    const { selectedModuleId, modules, editorContent, editorMode } = get();
+    if (editorMode !== "module" || !selectedModuleId) return;
+    const mod = modules.find((m) => m.id === selectedModuleId);
+    if (!mod) return;
+    try {
+      await api.writeFile(mod.path, editorContent);
+      set({
+        originalContent: editorContent,
+        editorDirty: false,
+        dryBuildPassed: false,
+      });
+      await get().rescan();
+    } catch (e) {
+      get().pushCliError(mod.rel_path, e);
+    }
+  },
+
+  discardEditor: () => {
+    set((s) => ({
+      editorContent: s.originalContent,
+      editorDirty: false,
+    }));
+  },
+
+  formatEditor: async () => {
+    try {
+      const formatted = await api.formatNixCode(get().editorContent);
+      set((s) => ({
+        editorContent: formatted,
+        editorDirty: formatted !== s.originalContent,
+      }));
+    } catch (e) {
+      get().pushCliError("format", e);
+    }
+  },
+
+  viewGeneratedImports: async () => {
+    try {
+      const content = await api.generateImports(get().modules);
+      set({
+        editorContent: content,
+        originalContent: content,
+        editorDirty: false,
+        editorMode: "generated",
+        jumpToLine: null,
+      });
+    } catch (e) {
+      get().pushCliError("generated-imports.nix", e);
+    }
+  },
+
+  viewGitDiffInEditor: async () => {
+    try {
+      const gitInfo = await api.getGitInfo();
+      const text = gitInfo.diff || gitInfo.status_porcelain || "# Clean working tree";
+      set({
+        gitInfo,
+        editorContent: text,
+        originalContent: text,
+        editorDirty: false,
+        editorMode: "git",
+        jumpToLine: null,
+      });
+    } catch (e) {
+      get().pushCliError("git diff", e);
+    }
+  },
+
+  runSearch: async (q: string) => {
+    set({ searchQuery: q, searching: true });
+    try {
+      const results = await api.searchPackages(q);
+      set({ searchResults: results, searching: false });
+    } catch (e) {
+      set({ searching: false });
+      get().pushCliError("nix search", e);
+    }
+  },
+
+  addPackageAsModule: async (pkg: SearchResult, scope: Scope) => {
+    try {
+      const mod = await api.addPackageModule(pkg.pname, pkg.description, scope);
+      set((s) => ({
+        modules: [...s.modules, mod],
+        dryBuildPassed: false,
+        logs: [...s.logs, `[NixDock] Added ${mod.rel_path} (${scope})`],
+      }));
+      await get().selectModule(mod.id);
+    } catch (e) {
+      get().pushCliError("add_package_module", e);
+    }
+  },
+
+  searchFlakeHub: async (q: string) => {
+    set({ flakeHubQuery: q, flakeHubSearching: true });
+    try {
+      const results = await api.searchFlakeHub(q);
+      set({ flakeHubResults: results, flakeHubSearching: false });
+    } catch (e) {
+      set({ flakeHubSearching: false });
+      get().pushCliError("FlakeHub", e);
+    }
+  },
+
+  inspectFlakeHub: async (org: string, repo: string) => {
+    try {
+      const content = await api.inspectFlakeHub(org, repo);
+      set({
+        editorContent: content,
+        originalContent: content,
+        editorDirty: false,
+        editorMode: "flakehub_inspect",
+        pendingFlakeInput: null,
+        jumpToLine: null,
+      });
+    } catch (e) {
+      get().pushCliError(`FlakeHub ${org}/${repo}`, e);
+    }
+  },
+
+  previewAddFlakeHubInput: async (
+    org: string,
+    repo: string,
+    followsNixpkgs: boolean
+  ) => {
+    try {
+      const preview = await api.previewAddFlakeHubInput(
+        org,
+        repo,
+        followsNixpkgs
+      );
+      set({
+        pendingFlakeInput: preview,
+        editorContent: preview.diff_text,
+        originalContent: preview.diff_text,
+        editorDirty: false,
+        editorMode: "flakehub_diff",
+        jumpToLine: null,
+      });
+    } catch (e) {
+      get().pushCliError("Add FlakeHub input", e);
+    }
+  },
+
+  confirmApplyFlakeInput: async () => {
+    const pending = get().pendingFlakeInput;
+    if (!pending) return;
+    try {
+      await api.applyFlakeInput(pending.updated_content);
+      set((s) => ({
+        pendingFlakeInput: null,
+        logs: [
+          ...s.logs,
+          `[NixDock] Added FlakeHub input '${pending.input_name}' to root flake.nix`,
+        ],
+      }));
+      await get().rescan();
+      const flakeMod = get().modules.find((m) => m.rel_path === "flake.nix");
+      if (flakeMod) {
+        await get().selectModule(flakeMod.id);
+      }
+    } catch (e) {
+      get().pushCliError("Save flake.nix", e);
+    }
+  },
+
+  cancelPendingFlakeInput: () => {
+    set({ pendingFlakeInput: null });
+    const sel = get().selectedModuleId;
+    if (sel) get().selectModule(sel);
+  },
+
+  setTemplateModalOpen: (open: boolean) => set({ templateModalOpen: open }),
+  setRunUriModalOpen: (open: boolean) => set({ runUriModalOpen: open }),
+  setAllowUnfree: (allow: boolean) => set({ allowUnfree: allow }),
+
+  runTemporary: async (flakeRef: string, args: string[] = [], allowUnfreeOverride?: boolean) => {
+    const unfree = allowUnfreeOverride ?? get().allowUnfree;
+    set({ nixRunActive: true, bottomOpen: true, bottomTab: "log" });
+    try {
+      const msg = await api.nixRunTemp(flakeRef, args, unfree);
+      set((s) => ({
+        nixRunActive: false,
+        logs: [...s.logs, `[nix run] ${msg}`],
+      }));
+    } catch (e) {
+      set({ nixRunActive: false });
+      get().pushCliError(`nix run ${flakeRef}`, e);
+    }
+  },
+
+  stopTemporaryRun: async () => {
+    try {
+      await api.stopNixRun();
+      set({ nixRunActive: false });
+    } catch (e) {
+      set({ nixRunActive: false });
+      get().pushCliError("stop nix run", e);
+    }
+  },
+
+  createFromTemplate: async (req: TemplateRequest, runCheck: boolean) => {
+    try {
+      const res = await api.createFromTemplate(req);
+      set((s) => ({
+        templateModalOpen: false,
+        modules: [...s.modules.filter((m) => m.id !== res.module.id), res.module],
+        errors:
+          res.syntax_errors.length > 0
+            ? [...s.errors, ...res.syntax_errors]
+            : s.errors,
+        logs: [
+          ...s.logs,
+          `[Template] Created ${res.module.rel_path}`,
+        ],
+      }));
+      await get().selectModule(res.module.id);
+      if (res.syntax_errors.length > 0) {
+        set({ bottomOpen: true, bottomTab: "errors" });
+      } else if (runCheck) {
+        set({ bottomOpen: true, bottomTab: "log", busy: true });
+        try {
+          const msg = await api.runFlakeCheck();
+          set((s) => ({ busy: false, logs: [...s.logs, `[NixDock] ${msg}`] }));
+        } catch (err) {
+          set({ busy: false });
+          get().pushCliError("nix flake check", err);
+        }
+      }
+    } catch (e) {
+      get().pushCliError("Template", e);
+    }
+  },
+
+  runDryBuild: async () => {
+    set({ busy: true, bottomOpen: true, bottomTab: "log" });
+    try {
+      const res = await api.runDryBuild(get().modules);
+      set((s) => ({
+        busy: false,
+        dryBuildPassed: res.success,
+        lastDryBuildText: res.summary,
+        errors: res.errors,
+        diffs: res.diffs,
+        bottomTab: res.errors.length > 0 ? "errors" : "log",
+        modules: s.modules.map((m) => {
+          const err = res.errors.find((e) => e.file === m.rel_path || e.file === m.path);
+          if (err) {
+            return {
+              ...m,
+              status: `Error (${err.phase})`,
+              last_dry_build: "Failed",
+              error_line: err.line,
+              error_message: err.message,
+            };
+          }
+          return {
+            ...m,
+            status: m.enabled ? "OK" : "Disabled",
+            last_dry_build: res.success ? "Passed" : m.last_dry_build,
+            error_line: null,
+            error_message: null,
+          };
+        }),
+      }));
+    } catch (e) {
+      set({ busy: false });
+      get().pushCliError("dry-build", e);
+    }
+  },
+
+  runBisect: async () => {
+    set({ busy: true, bottomOpen: true, bottomTab: "log" });
+    try {
+      const res = await api.runBisect(get().modules);
+      set((s) => ({
+        busy: false,
+        errors: res.errors,
+        bottomTab: res.errors.length > 0 ? "errors" : "log",
+        logs: [...s.logs, `[Bisect] ${res.summary} (${res.steps_taken} steps)`],
+        modules: s.modules.map((m) => {
+          if (res.culprits.includes(m.rel_path)) {
+            const err = res.errors.find((e) => e.file === m.rel_path);
+            return {
+              ...m,
+              status: `Error (${err?.phase ?? "Eval"})`,
+              last_dry_build: "Failed",
+              error_line: err?.line ?? 1,
+              error_message: err?.message ?? "Bisect culprit",
+            };
+          }
+          return m;
+        }),
+      }));
+    } catch (e) {
+      set({ busy: false });
+      get().pushCliError("bisect", e);
+    }
+  },
+
+  runSwitch: async () => {
+    set({ busy: true, bottomOpen: true, bottomTab: "log" });
+    try {
+      const msg = await api.runSwitch(get().modules);
+      set((s) => ({ busy: false, logs: [...s.logs, `[NixDock] ${msg}`] }));
+    } catch (e) {
+      set({ busy: false });
+      get().pushCliError("switch", e);
+    }
+  },
+
+  runRollback: async () => {
+    set({ busy: true, bottomOpen: true, bottomTab: "log" });
+    try {
+      const msg = await api.runRollback();
+      set((s) => ({ busy: false, logs: [...s.logs, `[NixDock] ${msg}`] }));
+    } catch (e) {
+      set({ busy: false });
+      get().pushCliError("rollback", e);
+    }
+  },
+
+  goToErrorLine: async (file: string, line: number) => {
+    const mod = get().modules.find(
+      (m) => m.rel_path === file || m.path === file || m.rel_path.endsWith(file)
+    );
+    if (mod) {
+      await get().selectModule(mod.id);
+      set({ jumpToLine: line });
+    }
+  },
+}));
