@@ -9,7 +9,9 @@ pub mod mock;
 pub mod models;
 pub mod nix_progress;
 pub mod nixcli;
+pub mod options_index;
 pub mod scanner;
+pub mod search;
 pub mod templates;
 
 use models::{
@@ -249,7 +251,101 @@ async fn search_packages(
     if *state.mock_mode.lock().unwrap() {
         return Ok(mock::mock_search(&query));
     }
-    nixcli::search_nixpkgs(&query).await
+    let repo = state.repo_path.lock().unwrap().clone();
+    let (results, _) = search::search_nixpkgs_ranked(&repo, &query).await?;
+    Ok(results)
+}
+
+#[tauri::command]
+async fn unified_search(
+    state: State<'_, AppState>,
+    query: String,
+    modules: Vec<NixModule>,
+    discovered_flakes: Vec<models::DiscoveredFlake>,
+) -> Result<models::UnifiedSearchResponse, String> {
+    if *state.mock_mode.lock().unwrap() {
+        let pkgs = mock::mock_search(&query);
+        let items: Vec<models::UnifiedSearchItem> = pkgs
+            .into_iter()
+            .map(|p| models::UnifiedSearchItem {
+                id: format!("pkg:{}", p.attr_path),
+                cache_key: format!("pkg:nixpkgs:{}", p.pname),
+                kind: "package".to_string(),
+                title: p.pname.clone(),
+                subtitle: p.attr_path,
+                version: Some(p.version),
+                description: p.description,
+                score: 500,
+                source: "mock".to_string(),
+                unfree_hint: false,
+                cached_hint: false,
+                cache_status: models::CacheFreshness::Fresh,
+                fetched_at: None,
+                last_seen_at: None,
+                flake_lock_hash: None,
+                missing_reason: None,
+                flake_ref: Some(format!("nixpkgs#{}", p.pname)),
+                run_ref: Some(format!("nixpkgs#{}", p.pname)),
+                option_name: None,
+                sub_options: Vec::new(),
+                snippet: None,
+                target_scope: None,
+                module_id: None,
+                dir_path: None,
+                launcher_id: None,
+            })
+            .collect();
+        let all = items.len();
+        return Ok(models::UnifiedSearchResponse {
+            query,
+            normalized_slug: String::new(),
+            items,
+            counts: models::UnifiedScopeCounts {
+                all,
+                packages: all,
+                hm_options: 0,
+                nixos_options: 0,
+                flakes: 0,
+            },
+            options_source: "mock".to_string(),
+            warnings: Vec::new(),
+        });
+    }
+    let repo = state.repo_path.lock().unwrap().clone();
+    search::unified_search(&repo, &query, &modules, &discovered_flakes).await
+}
+
+#[tauri::command]
+async fn refresh_options_index(state: State<'_, AppState>) -> Result<String, String> {
+    let repo = state.repo_path.lock().unwrap().clone();
+    let attr = state.flake_attr.lock().unwrap().clone();
+    let attr_opt = if attr.trim().is_empty() {
+        None
+    } else {
+        Some(attr.as_str())
+    };
+    let (count, source) = options_index::refresh_options_index(&repo, attr_opt).await?;
+    Ok(format!("Indexed {} options ({})", count, source))
+}
+
+#[tauri::command]
+fn insert_option_snippet(
+    state: State<'_, AppState>,
+    target_mode: String,
+    module_path: Option<String>,
+    option_name: String,
+    snippet: String,
+    scope: Scope,
+) -> Result<TemplateResult, String> {
+    let repo = state.repo_path.lock().unwrap().clone();
+    options_index::insert_option_snippet(
+        &repo,
+        &target_mode,
+        module_path.as_deref(),
+        &option_name,
+        &snippet,
+        scope,
+    )
 }
 
 #[tauri::command]
@@ -507,15 +603,38 @@ async fn nix_run_temp(
     if *state.mock_mode.lock().unwrap() {
         return Err("nix run is disabled in Mock Mode.".to_string());
     }
-    let trimmed = flakehub::normalize_flake_ref(&flake_ref);
+    let mut trimmed = flakehub::normalize_flake_ref(&flake_ref);
     if trimmed.is_empty() {
         return Err("Flake reference cannot be empty.".to_string());
+    }
+    if let Some(attr) = trimmed.strip_prefix("nixpkgs#") {
+        let repo = state.repo_path.lock().unwrap().clone();
+        let (locked_ref, _, is_locked) = search::resolve_locked_nixpkgs_ref(&repo);
+        if is_locked {
+            trimmed = format!("{}#{}", locked_ref, attr);
+        }
     }
     if !nixcli::which_exists("nix") {
         return Err("'nix' CLI is not available on PATH.".to_string());
     }
 
-    let mut cmd = tokio::process::Command::new("nix");
+    let mut cmd = if nixcli::which_exists("systemd-run") {
+        let mut c = tokio::process::Command::new("systemd-run");
+        c.args([
+            "--user",
+            "--scope",
+            "-p",
+            "MemoryMax=4G",
+            "-p",
+            "MemorySwapMax=0",
+            "--quiet",
+            "--",
+            "nix",
+        ]);
+        c
+    } else {
+        tokio::process::Command::new("nix")
+    };
     cmd.env_remove("LD_LIBRARY_PATH")
         .env_remove("LIBRARY_PATH")
         .env_remove("NIX_LDFLAGS")
@@ -947,6 +1066,9 @@ pub fn run() {
             remove_desktop_shortcut,
             set_flake_attr,
             list_flake_hosts,
+            unified_search,
+            refresh_options_index,
+            insert_option_snippet,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

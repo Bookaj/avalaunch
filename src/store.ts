@@ -14,7 +14,10 @@ import type {
   RepoStatus,
   Scope,
   SearchResult,
+  SearchScope,
   TemplateRequest,
+  UnifiedScopeCounts,
+  UnifiedSearchItem,
 } from "./types";
 
 const REPO_STORAGE_KEY = "nixdock_repo_path";
@@ -67,7 +70,12 @@ interface NixDockState {
   bottomOpen: boolean;
 
   searchQuery: string;
+  searchScope: SearchScope;
   searchResults: SearchResult[];
+  unifiedResults: UnifiedSearchItem[];
+  scopeCounts: UnifiedScopeCounts;
+  optionsSource: string;
+  searchPage: number;
   searching: boolean;
 
   flakeHubQuery: string;
@@ -129,7 +137,17 @@ interface NixDockState {
   viewGeneratedImports: () => Promise<void>;
   viewGitDiffInEditor: () => Promise<void>;
 
+  setSearchQuery: (q: string) => void;
+  setSearchScope: (scope: SearchScope) => void;
+  setSearchPage: (page: number) => void;
   runSearch: (q: string) => Promise<void>;
+  runUnifiedSearch: (q?: string) => Promise<void>;
+  refreshOptionsIndex: () => Promise<void>;
+  insertOptionSnippet: (
+    item: UnifiedSearchItem,
+    targetMode: "active_module" | "new_module",
+    scopeOverride?: Scope
+  ) => Promise<void>;
   addPackageAsModule: (pkg: SearchResult, scope: Scope) => Promise<void>;
 
   searchFlakeHub: (q: string) => Promise<void>;
@@ -184,7 +202,12 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
   bottomOpen: true,
 
   searchQuery: "",
+  searchScope: "all",
   searchResults: [],
+  unifiedResults: [],
+  scopeCounts: { all: 0, packages: 0, hm_options: 0, nixos_options: 0, flakes: 0 },
+  optionsSource: "builtin-fallback",
+  searchPage: 1,
   searching: false,
 
   flakeHubQuery: "",
@@ -502,14 +525,97 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
     }
   },
 
-  runSearch: async (q: string) => {
-    set({ searchQuery: q, searching: true });
+  setSearchQuery: (q: string) => set({ searchQuery: q, searchPage: 1 }),
+  setSearchScope: (scope: SearchScope) => set({ searchScope: scope, searchPage: 1 }),
+  setSearchPage: (page: number) => set({ searchPage: Math.max(1, page) }),
+
+  runUnifiedSearch: async (qArg?: string) => {
+    const q = qArg !== undefined ? qArg : get().searchQuery;
+    set({ searchQuery: q, searching: true, searchPage: 1 });
+    if (!q.trim()) {
+      set({
+        unifiedResults: [],
+        searchResults: [],
+        scopeCounts: { all: 0, packages: 0, hm_options: 0, nixos_options: 0, flakes: 0 },
+        searching: false,
+      });
+      return;
+    }
     try {
-      const results = await api.searchPackages(q);
-      set({ searchResults: results, searching: false });
+      const { modules, discoveredFlakes } = get();
+      const res = await api.unifiedSearch(q, modules, discoveredFlakes);
+      // Drop stale response if user typed something newer
+      if (get().searchQuery !== q) return;
+      const pkgResults: SearchResult[] = res.items
+        .filter((i) => i.kind === "package")
+        .map((i) => ({
+          attr_path: i.subtitle,
+          pname: i.title,
+          version: i.version || "",
+          description: i.description,
+        }));
+      set({
+        unifiedResults: res.items,
+        searchResults: pkgResults,
+        scopeCounts: res.counts,
+        optionsSource: res.options_source,
+        searching: false,
+      });
     } catch (e) {
       set({ searching: false });
-      get().pushCliError("nix search", e);
+      get().pushCliError("unified_search", e);
+    }
+  },
+
+  runSearch: async (q: string) => {
+    await get().runUnifiedSearch(q);
+  },
+
+  refreshOptionsIndex: async () => {
+    try {
+      const msg = await api.refreshOptionsIndex();
+      set((s) => ({
+        optionsSource: "flake-eval (cached)",
+        logs: [...s.logs, `[NixDock] ${msg}`],
+      }));
+      if (get().searchQuery.trim()) {
+        await get().runUnifiedSearch(get().searchQuery);
+      }
+    } catch (e) {
+      get().pushCliError("refresh_options_index", e);
+    }
+  },
+
+  insertOptionSnippet: async (
+    item: UnifiedSearchItem,
+    targetMode: "active_module" | "new_module",
+    scopeOverride?: Scope
+  ) => {
+    const scope = scopeOverride ?? item.target_scope ?? get().defaultInstallTarget;
+    const optionName = item.option_name || item.title;
+    const snippet = item.snippet || `${optionName}.enable = true;`;
+    const activeMod = get().modules.find((m) => m.id === get().selectedModuleId);
+    const modPath = targetMode === "active_module" ? activeMod?.path ?? null : null;
+    try {
+      const res = await api.insertOptionSnippet(
+        targetMode,
+        modPath,
+        optionName,
+        snippet,
+        scope
+      );
+      set((s) => ({
+        modules: [...s.modules.filter((m) => m.id !== res.module.id), res.module],
+        selectedModuleId: res.module.id,
+        editorContent: res.content,
+        originalContent: res.content,
+        editorDirty: false,
+        editorMode: "module",
+        dryBuildPassed: false,
+        logs: [...s.logs, `[NixDock] Inserted ${optionName} into ${res.module.rel_path}`],
+      }));
+    } catch (e) {
+      get().pushCliError("insert_option_snippet", e);
     }
   },
 

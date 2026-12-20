@@ -1,4 +1,4 @@
-use nixdock_lib::{flakehub, generator, nixcli, scanner};
+use nixdock_lib::{flakehub, generator, nixcli, scanner, search};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
@@ -88,4 +88,38 @@ fn e2e_generated_imports_valid_nix_syntax() {
         "nix-instantiate --parse failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[tokio::test]
+async fn e2e_unified_search_obs_studio_and_options() {
+    let res = search::unified_search("", "obs studio", &[], &[])
+        .await
+        .expect("unified_search should succeed");
+    assert_eq!(res.normalized_slug, "obs-studio");
+
+    let pkgs: Vec<_> = res
+        .items
+        .iter()
+        .filter(|i| i.kind == "package")
+        .collect();
+    assert!(!pkgs.is_empty(), "Expected obs-studio package results");
+    assert_eq!(
+        pkgs[0].title, "obs-studio",
+        "Expected obs-studio to rank #1 above plugins, got: {:?}",
+        pkgs.iter().take(5).map(|p| &p.title).collect::<Vec<_>>()
+    );
+
+    let hm_opt = res
+        .items
+        .iter()
+        .find(|i| i.kind == "hm_option" && i.title == "programs.obs-studio")
+        .expect("Expected programs.obs-studio HM option");
+    assert_eq!(hm_opt.run_ref.as_deref(), Some("nixpkgs#obs-studio"));
+
+    let nixos_opt = res
+        .items
+        .iter()
+        .find(|i| i.kind == "nixos_option" && i.title == "programs.obs-studio")
+        .expect("Expected programs.obs-studio NixOS option");
+    assert_eq!(nixos_opt.run_ref.as_deref(), Some("nixpkgs#obs-studio"));
 }

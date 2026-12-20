@@ -255,6 +255,73 @@ pub struct DetectedTools {
     pub nixpkgs_fmt: bool,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchScope {
+    All,
+    Packages,
+    HmOptions,
+    NixosOptions,
+    Flakes,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheFreshness {
+    Fresh,
+    StaleTtl,
+    LockMismatch,
+    Missing,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnifiedSearchItem {
+    pub id: String,
+    pub cache_key: String,
+    pub kind: String, // "package" | "hm_option" | "nixos_option" | "flake" | "snippet" | "launcher"
+    pub title: String,
+    pub subtitle: String,
+    pub version: Option<String>,
+    pub description: String,
+    pub score: i32,
+    pub source: String,
+    pub unfree_hint: bool,
+    pub cached_hint: bool,
+    pub cache_status: CacheFreshness,
+    pub fetched_at: Option<String>,
+    pub last_seen_at: Option<String>,
+    pub flake_lock_hash: Option<String>,
+    pub missing_reason: Option<String>,
+    pub flake_ref: Option<String>,
+    pub run_ref: Option<String>,
+    pub option_name: Option<String>,
+    pub sub_options: Vec<String>,
+    pub snippet: Option<String>,
+    pub target_scope: Option<Scope>,
+    pub module_id: Option<String>,
+    pub dir_path: Option<String>,
+    pub launcher_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct UnifiedScopeCounts {
+    pub all: usize,
+    pub packages: usize,
+    pub hm_options: usize,
+    pub nixos_options: usize,
+    pub flakes: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnifiedSearchResponse {
+    pub query: String,
+    pub normalized_slug: String,
+    pub items: Vec<UnifiedSearchItem>,
+    pub counts: UnifiedScopeCounts,
+    pub options_source: String,
+    pub warnings: Vec<String>,
+}
+
 pub struct AppState {
     pub repo_path: Mutex<String>,
     pub flake_attr: Mutex<String>,

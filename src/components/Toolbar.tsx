@@ -7,24 +7,26 @@ import {
   CheckCircle2,
   RotateCcw,
   Lock,
-  Plus,
-  ExternalLink,
   FilePlus2,
   Terminal,
   Square,
 } from "lucide-react";
 import { useNixDockStore } from "../store";
-import { api } from "../api";
+import {
+  SearchScopePills,
+  UnifiedResultRow,
+  filterItemsByScope,
+} from "./UnifiedSearchHub";
 
 export const Toolbar: React.FC = () => {
   const {
     repoStatus,
     pickAndOpenRepo,
     searchQuery,
-    searchResults,
+    searchScope,
+    unifiedResults,
     searching,
-    runSearch,
-    addPackageAsModule,
+    runUnifiedSearch,
     rescan,
     runDryBuild,
     runBisect,
@@ -32,7 +34,6 @@ export const Toolbar: React.FC = () => {
     runRollback,
     dryBuildPassed,
     busy,
-    tools,
     setCenterTab,
     setTemplateModalOpen,
     setRunUriModalOpen,
@@ -80,12 +81,14 @@ export const Toolbar: React.FC = () => {
 
   useEffect(() => {
     const t = setTimeout(() => {
-      if (searchQuery.trim().length > 0) {
-        runSearch(searchQuery);
+      if (searchQuery.trim().length >= 2) {
+        runUnifiedSearch(searchQuery);
       }
-    }, 250);
+    }, 300);
     return () => clearTimeout(t);
-  }, [searchQuery, runSearch]);
+  }, [searchQuery, runUnifiedSearch]);
+
+  const filteredDropdownResults = filterItemsByScope(unifiedResults, searchScope);
 
   const btnBase =
     "h-7 px-2.5 rounded-[4px] text-xs font-medium flex items-center gap-1.5 border transition-colors disabled:opacity-45 disabled:cursor-not-allowed";
@@ -147,7 +150,7 @@ export const Toolbar: React.FC = () => {
             }}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
-                runSearch(searchQuery);
+                runUnifiedSearch(searchQuery);
                 setCenterTab("search");
                 setDropdownOpen(false);
               }
@@ -158,60 +161,20 @@ export const Toolbar: React.FC = () => {
         </div>
 
         {dropdownOpen && searchQuery.trim().length > 0 && (
-          <div className="absolute left-0 right-0 top-full mt-1 bg-white dark:bg-[#2b2b2b] border border-gray-300 dark:border-neutral-700 rounded-[4px] shadow-lg max-h-80 overflow-y-auto z-50">
+          <div className="absolute left-0 right-0 top-full mt-1 bg-white dark:bg-[#2b2b2b] border border-gray-300 dark:border-neutral-700 rounded-[4px] shadow-lg max-h-96 overflow-y-auto z-50">
+            <SearchScopePills compact />
             {searching ? (
-              <div className="p-3 text-xs text-gray-500">Searching nixpkgs...</div>
-            ) : searchResults.length === 0 ? (
-              <div className="p-3 text-xs text-gray-500">No packages found.</div>
+              <div className="p-3 text-xs text-gray-500">Searching packages, options, and flakes...</div>
+            ) : filteredDropdownResults.length === 0 ? (
+              <div className="p-3 text-xs text-gray-500">No results in this scope.</div>
             ) : (
-              searchResults.slice(0, 8).map((pkg) => (
-                <div
-                  key={pkg.attr_path}
-                  className="px-3 py-2 border-b last:border-b-0 border-gray-200 dark:border-neutral-700 hover:bg-gray-50 dark:hover:bg-neutral-800 flex items-center justify-between gap-2"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-xs">{pkg.pname}</span>
-                      <span className="text-[11px] text-gray-500 font-mono">
-                        {pkg.version}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-gray-600 dark:text-neutral-400 truncate">
-                      {pkg.description}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      onClick={() => {
-                        setDropdownOpen(false);
-                        runTemporary(`nixpkgs#${pkg.pname}`);
-                      }}
-                      className="px-2 py-1 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-200 dark:hover:bg-neutral-700 text-[11px] flex items-center gap-1"
-                    >
-                      <Play className="w-3 h-3" />
-                      Run (Temporary)
-                    </button>
-                    <button
-                      onClick={() => {
-                        addPackageAsModule(pkg, "home");
-                        setDropdownOpen(false);
-                      }}
-                      className="px-2 py-1 rounded-[4px] bg-[#0067c0] hover:bg-[#005a9e] text-white text-[11px] flex items-center gap-1"
-                    >
-                      <Plus className="w-3 h-3" />
-                      Add as .nix module
-                    </button>
-                    {tools?.nix_software_center && (
-                      <button
-                        onClick={() => api.launchExternalTool("nix-software-center")}
-                        title="Open in Nix Software Center"
-                        className="p-1 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-200 dark:hover:bg-neutral-700"
-                      >
-                        <ExternalLink className="w-3 h-3" />
-                      </button>
-                    )}
-                  </div>
-                </div>
+              filteredDropdownResults.slice(0, 8).map((item) => (
+                <UnifiedResultRow
+                  key={item.id}
+                  item={item}
+                  compact
+                  onActionDone={() => setDropdownOpen(false)}
+                />
               ))
             )}
           </div>

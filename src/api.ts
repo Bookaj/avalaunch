@@ -2,6 +2,7 @@ import type {
   BisectResult,
   BuildProgressPayload,
   DetectedTools,
+  DiscoveredFlake,
   DiscoverFlakesResult,
   DryBuildResult,
   FlakeCapability,
@@ -18,6 +19,7 @@ import type {
   SearchResult,
   TemplateRequest,
   TemplateResult,
+  UnifiedSearchResponse,
 } from "./types";
 
 const isTauri = () =>
@@ -190,6 +192,48 @@ export const api = {
     if (isTauri()) return tauriInvoke("search_packages", { query });
     requireBackendOrMock();
     return [];
+  },
+  async unifiedSearch(
+    query: string,
+    modules: NixModule[],
+    discoveredFlakes: DiscoveredFlake[]
+  ): Promise<UnifiedSearchResponse> {
+    if (isTauri()) {
+      return tauriInvoke("unified_search", { query, modules, discoveredFlakes });
+    }
+    requireBackendOrMock();
+    return {
+      query,
+      normalized_slug: query.trim().toLowerCase().replace(/\s+/g, "-"),
+      items: [],
+      counts: { all: 0, packages: 0, hm_options: 0, nixos_options: 0, flakes: 0 },
+      options_source: "mock",
+      warnings: [],
+    };
+  },
+  async refreshOptionsIndex(): Promise<string> {
+    if (isTauri()) return tauriInvoke("refresh_options_index");
+    requireBackendOrMock();
+    return "Indexed 0 options (mock)";
+  },
+  async insertOptionSnippet(
+    targetMode: "active_module" | "new_module",
+    modulePath: string | null,
+    optionName: string,
+    snippet: string,
+    scope: Scope
+  ): Promise<TemplateResult> {
+    if (isTauri()) {
+      return tauriInvoke("insert_option_snippet", {
+        targetMode,
+        modulePath,
+        optionName,
+        snippet,
+        scope,
+      });
+    }
+    requireBackendOrMock();
+    throw new Error("insertOptionSnippet requires Tauri backend");
   },
   async setFlakeAttr(attr: string): Promise<string> {
     if (isTauri()) return tauriInvoke("set_flake_attr", { attr });

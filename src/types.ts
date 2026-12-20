@@ -226,3 +226,68 @@ export interface DetectedTools {
   nixfmt: boolean;
   nixpkgs_fmt: boolean;
 }
+
+export type SearchScope =
+  | "all"
+  | "packages"
+  | "hm_options"
+  | "nixos_options"
+  | "flakes";
+
+export type CacheFreshness =
+  | "fresh"
+  | "stale_ttl"
+  | "lock_mismatch"
+  | "missing";
+
+export interface UnifiedSearchItem {
+  id: string;
+  cache_key: string;
+  kind:
+    | "package"
+    | "hm_option"
+    | "nixos_option"
+    | "flake"
+    | "snippet"
+    | "launcher"
+    | string;
+  title: string;
+  subtitle: string;
+  version: string | null;
+  description: string;
+  score: number;
+  source: string;
+  unfree_hint: boolean;
+  cached_hint: boolean;
+  cache_status: CacheFreshness;
+  fetched_at: string | null;
+  last_seen_at: string | null;
+  flake_lock_hash: string | null;
+  missing_reason: string | null;
+  flake_ref: string | null;
+  run_ref: string | null;
+  option_name: string | null;
+  sub_options: string[];
+  snippet: string | null;
+  target_scope: Scope | null;
+  module_id: string | null;
+  dir_path: string | null;
+  launcher_id: string | null;
+}
+
+export interface UnifiedScopeCounts {
+  all: number;
+  packages: number;
+  hm_options: number;
+  nixos_options: number;
+  flakes: number;
+}
+
+export interface UnifiedSearchResponse {
+  query: string;
+  normalized_slug: string;
+  items: UnifiedSearchItem[];
+  counts: UnifiedScopeCounts;
+  options_source: string;
+  warnings: string[];
+}

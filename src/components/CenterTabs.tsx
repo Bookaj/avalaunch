@@ -4,13 +4,13 @@ import {
   AlertTriangle,
   CircleSlash,
   ArrowUpDown,
-  Plus,
   FolderOpen,
 } from "lucide-react";
 import { resolveInstallTarget, useNixDockStore } from "../store";
 import { api } from "../api";
 import type { FlakeCapability, LaunchProfile, Scope } from "../types";
 import { InstallModuleModal } from "./InstallModuleModal";
+import { UnifiedSearchHub } from "./UnifiedSearchHub";
 
 type SortKey = "rel_path" | "scope" | "category" | "status" | "size_bytes" | "modified_at";
 
@@ -30,7 +30,7 @@ export const CenterTabs: React.FC = () => {
     centerTab,
     setCenterTab,
     searchResults,
-    addPackageAsModule,
+    unifiedResults,
     flakeHubQuery,
     flakeHubResults,
     flakeHubSearching,
@@ -118,7 +118,7 @@ export const CenterTabs: React.FC = () => {
           onClick={() => setCenterTab("search")}
           className={tabClass(centerTab === "search")}
         >
-          Package Search ({searchResults.length})
+          Search &amp; Discovery ({unifiedResults.length || searchResults.length})
         </button>
         <button
           onClick={() => setCenterTab("flakehub")}
@@ -454,95 +454,7 @@ export const CenterTabs: React.FC = () => {
           </div>
         )}
 
-        {centerTab === "search" && (
-          <div className="p-2">
-            {searchResults.length === 0 ? (
-              <div className="p-6 text-center text-gray-500 text-xs">
-                Use the top search bar (Ctrl+K) to search Nix packages.
-              </div>
-            ) : (
-              <table className="w-full text-left border-collapse text-xs">
-                <thead className="border-b border-gray-300 dark:border-neutral-700 text-[11px] text-gray-500">
-                  <tr>
-                    <th className="py-1.5 px-2">Package</th>
-                    <th className="py-1.5 px-2">Version</th>
-                    <th className="py-1.5 px-2">Description</th>
-                    <th className="py-1.5 px-2 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {searchResults.map((pkg) => (
-                    <tr
-                      key={pkg.attr_path}
-                      className="border-b border-gray-200 dark:border-neutral-800 hover:bg-gray-50 dark:hover:bg-neutral-800/50"
-                    >
-                      <td className="py-1.5 px-2 font-mono font-medium">
-                        {pkg.pname}
-                      </td>
-                      <td className="py-1.5 px-2 font-mono text-gray-500">
-                        {pkg.version}
-                      </td>
-                      <td className="py-1.5 px-2 text-gray-600 dark:text-neutral-400">
-                        {pkg.description}
-                      </td>
-                      <td className="py-1.5 px-2 text-right space-x-1 whitespace-nowrap">
-                        <button
-                          onClick={() => runTemporary(`nixpkgs#${pkg.pname}`)}
-                          className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700 text-[11px]"
-                        >
-                          Run (Temporary)
-                        </button>
-                        <button
-                          onClick={() => addPackageAsModule(pkg, "home")}
-                          className="px-2 py-0.5 rounded-[4px] bg-[#0067c0] hover:bg-[#005a9e] text-white text-[11px] inline-flex items-center gap-1"
-                        >
-                          <Plus className="w-3 h-3" />
-                          Home .nix
-                        </button>
-                        <button
-                          onClick={() => addPackageAsModule(pkg, "system")}
-                          className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700 text-[11px]"
-                        >
-                          System .nix
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-            {flakeHubResults.length > FH_PAGE_SIZE && (
-              <div className="flex items-center justify-between pt-2 border-t border-gray-200 dark:border-neutral-800 text-[11px] text-gray-600 dark:text-neutral-400">
-                <span>
-                  Showing {(fhCurrentPage - 1) * FH_PAGE_SIZE + 1}–
-                  {Math.min(fhCurrentPage * FH_PAGE_SIZE, flakeHubResults.length)} of{" "}
-                  {flakeHubResults.length}
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={fhCurrentPage <= 1}
-                    onClick={() => setFhPage((p) => Math.max(1, p - 1))}
-                    className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700 disabled:opacity-40"
-                  >
-                    Prev
-                  </button>
-                  <span className="font-mono">
-                    Page {fhCurrentPage} / {fhTotalPages}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={fhCurrentPage >= fhTotalPages}
-                    onClick={() => setFhPage((p) => Math.min(fhTotalPages, p + 1))}
-                    className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700 disabled:opacity-40"
-                  >
-                    Next
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
+        {centerTab === "search" && <UnifiedSearchHub />}
 
         {centerTab === "flakehub" && (
           <div className="p-2 space-y-2">

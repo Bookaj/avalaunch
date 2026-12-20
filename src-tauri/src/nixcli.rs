@@ -183,64 +183,7 @@ pub async fn get_repo_status(repo_path: &str) -> Result<RepoStatus, String> {
 }
 
 pub async fn search_nixpkgs(query: &str) -> Result<Vec<SearchResult>, String> {
-    if query.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    let output = Command::new("nix")
-        .args([
-            "--extra-experimental-features",
-            "nix-command flakes",
-            "search",
-            "nixpkgs",
-            query.trim(),
-            "--json",
-        ])
-        .current_dir("/tmp")
-        .output()
-        .await
-        .map_err(|e| format!("Failed to run nix search: {}", e))?;
-
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            format!("nix search exited with status {}", output.status)
-        } else {
-            format!("nix search failed: {}", err)
-        });
-    }
-
-    let stdout_str = String::from_utf8_lossy(&output.stdout);
-    let json: serde_json::Value = serde_json::from_str(&stdout_str).map_err(|e| {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        format!("Failed to parse nix search JSON: {} (stderr: {})", e, stderr)
-    })?;
-
-    let mut results = Vec::new();
-    if let Some(obj) = json.as_object() {
-        for (attr_path, val) in obj.iter().take(50) {
-            let pname = val
-                .get("pname")
-                .and_then(|v| v.as_str())
-                .unwrap_or_else(|| attr_path.split('.').last().unwrap_or(attr_path))
-                .to_string();
-            let version = val
-                .get("version")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let description = val
-                .get("description")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            results.push(SearchResult {
-                attr_path: attr_path.clone(),
-                pname,
-                version,
-                description,
-            });
-        }
-    }
+    let (results, _) = crate::search::search_nixpkgs_ranked("", query).await?;
     Ok(results)
 }
 
