@@ -2,7 +2,9 @@ import React, { useState, useRef, useEffect } from "react";
 import { useNixDockStore } from "../store";
 import { api } from "../api";
 
-export const MenuStrip: React.FC = () => {
+export const MenuStrip: React.FC<{ onOpenMigrate?: () => void }> = ({
+  onOpenMigrate,
+}) => {
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const {
@@ -63,6 +65,15 @@ export const MenuStrip: React.FC = () => {
               }}
             >
               <span>Open Custom Directory...</span>
+            </button>
+            <button
+              className={menuItemClass}
+              onClick={() => {
+                setOpenMenu(null);
+                onOpenMigrate?.();
+              }}
+            >
+              <span>Migrate All Flakes to Unified Workspace...</span>
             </button>
             <button
               className={menuItemClass}

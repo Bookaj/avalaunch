@@ -5,6 +5,7 @@ import type {
   DryBuildResult,
   FlakeCapability,
   InstallModuleResult,
+  MigrationManifest,
   FlakeHubResult,
   FlakeInputPreview,
   Generation,
@@ -363,6 +364,26 @@ export const api = {
         modulePath,
         scope,
       });
+    }
+    requireBackendOrMock();
+    throw new Error("Requires Tauri backend");
+  },
+  async runWorkspaceMigration(
+    targetWorkspace: string,
+    sourceDirs?: string[]
+  ): Promise<MigrationManifest> {
+    if (isTauri()) {
+      return tauriInvoke("run_workspace_migration", {
+        sourceDirs,
+        targetWorkspace,
+      });
+    }
+    requireBackendOrMock();
+    throw new Error("Requires Tauri backend");
+  },
+  async switchToMigratedWorkspace(workspaceDir: string): Promise<RepoStatus> {
+    if (isTauri()) {
+      return tauriInvoke("switch_to_migrated_workspace", { workspaceDir });
     }
     requireBackendOrMock();
     throw new Error("Requires Tauri backend");

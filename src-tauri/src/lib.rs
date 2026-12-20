@@ -2,6 +2,8 @@ pub mod bisect;
 pub mod errors;
 pub mod flakehub;
 pub mod generator;
+pub mod metadata;
+pub mod migrate;
 pub mod mock;
 pub mod models;
 pub mod nixcli;
@@ -144,12 +146,12 @@ fn add_package_module(
     let rel_path = format!("{}/{}.nix", dir, clean_name);
     let body = match scope {
         Scope::System => format!(
-            "# @name: {}\n# @category: Packages\n# @desc: {}\n# @scope: system\n{{ pkgs, ... }}:\n{{\n  environment.systemPackages = with pkgs; [\n    {}\n  ];\n}}\n",
-            clean_name, description, clean_name
+            "# {}\n{{ pkgs, ... }}:\n{{\n  environment.systemPackages = with pkgs; [\n    {}\n  ];\n}}\n",
+            description, clean_name
         ),
         Scope::Home => format!(
-            "# @name: {}\n# @category: Packages\n# @desc: {}\n# @scope: home\n{{ pkgs, ... }}:\n{{\n  home.packages = with pkgs; [\n    {}\n  ];\n}}\n",
-            clean_name, description, clean_name
+            "# {}\n{{ pkgs, ... }}:\n{{\n  home.packages = with pkgs; [\n    {}\n  ];\n}}\n",
+            description, clean_name
         ),
     };
 
@@ -715,6 +717,27 @@ fn open_devshell(dir_path: String) -> Result<(), String> {
     Err("No terminal emulator found on PATH to open nix develop.".to_string())
 }
 
+#[tauri::command]
+async fn run_workspace_migration(
+    source_dirs: Option<Vec<String>>,
+    target_workspace: String,
+) -> Result<models::MigrationManifest, String> {
+    let dirs = source_dirs.unwrap_or_default();
+    tokio::task::spawn_blocking(move || migrate::migrate_flakes_to_workspace(dirs, target_workspace))
+        .await
+        .map_err(|e| format!("Migration task failed: {}", e))?
+}
+
+#[tauri::command]
+async fn switch_to_migrated_workspace(
+    state: State<'_, AppState>,
+    workspace_dir: String,
+) -> Result<RepoStatus, String> {
+    *state.repo_path.lock().unwrap() = workspace_dir.clone();
+    *state.last_dry_build_passed.lock().unwrap() = false;
+    nixcli::get_repo_status(&workspace_dir).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -755,6 +778,8 @@ pub fn run() {
             open_devshell,
             inspect_flake_capabilities,
             stage_install_module,
+            run_workspace_migration,
+            switch_to_migrated_workspace,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

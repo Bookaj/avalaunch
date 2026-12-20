@@ -108,6 +108,42 @@ export interface InstallModuleResult {
   message: string;
 }
 
+export interface MigrationSource {
+  source_dir: string;
+  flake_path: string;
+  kind: string;
+  inputs: string[];
+  comments_preserved: number;
+}
+
+export interface InputCollision {
+  input_name: string;
+  original_url: string;
+  colliding_url: string;
+  source_a: string;
+  source_b: string;
+  resolved_name: string;
+}
+
+export interface MigratedFileMapping {
+  original_path: string;
+  migrated_path: string;
+  kind: string;
+  comments_count: number;
+}
+
+export interface MigrationManifest {
+  created_at: string;
+  workspace_dir: string;
+  sources: MigrationSource[];
+  files: MigratedFileMapping[];
+  collisions: InputCollision[];
+  parse_ok: boolean;
+  flake_check_ok: boolean;
+  summary: string;
+  diff_preview: string;
+}
+
 export interface DiffEntry {
   name: string;
   action: "Added" | "Removed" | "Upgraded" | "Downgraded" | "Changed" | string;

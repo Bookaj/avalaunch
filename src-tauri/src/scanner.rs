@@ -6,53 +6,27 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use walkdir::{DirEntry, WalkDir};
 
-pub fn parse_header_metadata(content: &str, rel_path: &str) -> (String, String, String, Scope) {
+pub fn parse_header_metadata(_content: &str, rel_path: &str) -> (String, String, String, Scope) {
     let file_stem = Path::new(rel_path)
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| rel_path.to_string());
 
-    let mut name = file_stem;
-    let mut category = "General".to_string();
-    let mut description = String::new();
-    let mut scope = if rel_path.to_lowercase().contains("home") {
+    let category = if rel_path.to_lowercase().contains("home") {
+        "Home Manager".to_string()
+    } else if rel_path.to_lowercase().contains("system") || rel_path.starts_with("/etc/nixos") {
+        "System".to_string()
+    } else {
+        "General".to_string()
+    };
+
+    let scope = if rel_path.to_lowercase().contains("home") {
         Scope::Home
     } else {
         Scope::System
     };
 
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if !trimmed.starts_with('#') {
-            break;
-        }
-        let comment = trimmed.trim_start_matches('#').trim();
-        if let Some(val) = comment.strip_prefix("@name:") {
-            let v = val.trim();
-            if !v.is_empty() {
-                name = v.to_string();
-            }
-        } else if let Some(val) = comment.strip_prefix("@category:") {
-            let v = val.trim();
-            if !v.is_empty() {
-                category = v.to_string();
-            }
-        } else if let Some(val) = comment.strip_prefix("@desc:") {
-            description = val.trim().to_string();
-        } else if let Some(val) = comment.strip_prefix("@scope:") {
-            let v = val.trim().to_lowercase();
-            if v == "home" {
-                scope = Scope::Home;
-            } else if v == "system" {
-                scope = Scope::System;
-            }
-        }
-    }
-
-    (name, category, description, scope)
+    (file_stem, category, String::new(), scope)
 }
 
 pub fn read_enabled_from_generated(repo_path: &str) -> HashSet<String> {

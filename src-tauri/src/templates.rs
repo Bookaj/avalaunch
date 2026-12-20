@@ -22,11 +22,6 @@ pub fn render_template(req: &TemplateRequest) -> String {
             .join("\n")
     };
 
-    let cat = if req.category.trim().is_empty() {
-        "General"
-    } else {
-        req.category.trim()
-    };
     let desc = if req.description.trim().is_empty() {
         req.name.trim()
     } else {
@@ -35,33 +30,20 @@ pub fn render_template(req: &TemplateRequest) -> String {
 
     match req.kind {
         TemplateKind::HomeModule => format!(
-            "# @name: {}\n# @category: {}\n# @desc: {}\n# @scope: home\n{{ pkgs, ... }}:\n{{\n  home.packages = with pkgs; [\n{}\n  ];\n}}\n",
-            req.name.trim(),
-            cat,
-            desc,
-            pkg_lines
+            "# {}\n{{ pkgs, ... }}:\n{{\n  home.packages = with pkgs; [\n{}\n  ];\n}}\n",
+            desc, pkg_lines
         ),
         TemplateKind::SystemModule => format!(
-            "# @name: {}\n# @category: {}\n# @desc: {}\n# @scope: system\n{{ config, pkgs, ... }}:\n{{\n  environment.systemPackages = with pkgs; [\n{}\n  ];\n}}\n",
-            req.name.trim(),
-            cat,
-            desc,
-            pkg_lines
+            "# {}\n{{ config, pkgs, ... }}:\n{{\n  environment.systemPackages = with pkgs; [\n{}\n  ];\n}}\n",
+            desc, pkg_lines
         ),
         TemplateKind::DevShell => format!(
-            "# @name: {}\n# @category: {}\n# @desc: {}\n# @scope: system\n{{ pkgs ? import <nixpkgs> {{}} }}:\npkgs.mkShell {{\n  packages = with pkgs; [\n{}\n  ];\n}}\n",
-            req.name.trim(),
-            cat,
-            desc,
-            pkg_lines
+            "# {}\n{{ pkgs ? import <nixpkgs> {{}} }}:\npkgs.mkShell {{\n  packages = with pkgs; [\n{}\n  ];\n}}\n",
+            desc, pkg_lines
         ),
         TemplateKind::StandaloneFlake => format!(
-            "# @name: {}\n# @category: {}\n# @desc: {}\n# @scope: system\n# Wired to root flake.lock (do not generate a per-app flake.lock)\n{{\n  description = \"{}\";\n\n  inputs = {{\n    nixpkgs.url = \"github:NixOS/nixpkgs/nixos-unstable\";\n  }};\n\n  outputs = {{ self, nixpkgs }}:\n    let\n      system = \"x86_64-linux\";\n      pkgs = import nixpkgs {{ inherit system; }};\n    in\n    {{\n      devShells.${{system}}.default = pkgs.mkShell {{\n        packages = with pkgs; [\n{}\n        ];\n      }};\n    }};\n}}\n",
-            req.name.trim(),
-            cat,
-            desc,
-            desc,
-            pkg_lines
+            "# Wired to root flake.lock (do not generate a per-app flake.lock)\n{{\n  description = \"{}\";\n\n  inputs = {{\n    nixpkgs.url = \"github:NixOS/nixpkgs/nixos-unstable\";\n  }};\n\n  outputs = {{ self, nixpkgs }}:\n    let\n      system = \"x86_64-linux\";\n      pkgs = import nixpkgs {{ inherit system; }};\n    in\n    {{\n      devShells.${{system}}.default = pkgs.mkShell {{\n        packages = with pkgs; [\n{}\n        ];\n      }};\n    }};\n}}\n",
+            desc, pkg_lines
         ),
     }
 }

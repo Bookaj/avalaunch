@@ -133,6 +133,46 @@ pub struct InstallModuleResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MigrationSource {
+    pub source_dir: String,
+    pub flake_path: String,
+    pub kind: String, // "system" | "home" | "project"
+    pub inputs: Vec<String>,
+    pub comments_preserved: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InputCollision {
+    pub input_name: String,
+    pub original_url: String,
+    pub colliding_url: String,
+    pub source_a: String,
+    pub source_b: String,
+    pub resolved_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MigratedFileMapping {
+    pub original_path: String,
+    pub migrated_path: String,
+    pub kind: String,
+    pub comments_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MigrationManifest {
+    pub created_at: String,
+    pub workspace_dir: String,
+    pub sources: Vec<MigrationSource>,
+    pub files: Vec<MigratedFileMapping>,
+    pub collisions: Vec<InputCollision>,
+    pub parse_ok: bool,
+    pub flake_check_ok: bool,
+    pub summary: String,
+    pub diff_preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiffEntry {
     pub name: String,
     pub action: String, // "Added" | "Removed" | "Upgraded" | "Downgraded" | "Changed"

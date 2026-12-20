@@ -9,6 +9,7 @@ import { BottomPanel } from "./components/BottomPanel";
 import { StatusBar } from "./components/StatusBar";
 import { NewTemplateModal } from "./components/NewTemplateModal";
 import { RunUriModal } from "./components/RunUriModal";
+import { MigrateWorkspaceModal } from "./components/MigrateWorkspaceModal";
 
 const LAYOUT_KEY = "nixdock_layout_v1";
 const DEFAULT_LAYOUT = {
@@ -38,6 +39,7 @@ export const App: React.FC = () => {
   const init = useNixDockStore((s) => s.init);
   const bottomOpen = useNixDockStore((s) => s.bottomOpen);
   const [layout, setLayout] = useState(loadLayout);
+  const [migrateOpen, setMigrateOpen] = useState(false);
 
   useEffect(() => {
     init();
@@ -77,7 +79,7 @@ export const App: React.FC = () => {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#f3f3f3] dark:bg-[#1e1e1e] text-[#1a1a1a] dark:text-[#e5e5e5] overflow-hidden">
-      <MenuStrip />
+      <MenuStrip onOpenMigrate={() => setMigrateOpen(true)} />
       <Toolbar />
       <div className="flex-1 min-h-0 flex overflow-hidden">
         <Sidebar width={layout.sidebarWidth} />
@@ -120,6 +122,7 @@ export const App: React.FC = () => {
       <StatusBar />
       <NewTemplateModal />
       <RunUriModal />
+      <MigrateWorkspaceModal open={migrateOpen} onClose={() => setMigrateOpen(false)} />
     </div>
   );
 };
