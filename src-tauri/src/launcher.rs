@@ -88,12 +88,13 @@ pub fn delete_launch_profile(state_dir: &Path, id: &str) -> Result<(), String> {
 }
 
 fn build_target_ref(profile: &LaunchProfile) -> String {
-    if profile.uri.contains('#') {
-        profile.uri.clone()
+    let uri = crate::flakehub::normalize_flake_ref(&profile.uri);
+    if uri.contains('#') {
+        uri
     } else if profile.attr.trim().is_empty() || profile.attr == "default" {
-        profile.uri.clone()
+        uri
     } else {
-        format!("{}#{}", profile.uri, profile.attr)
+        format!("{}#{}", uri, profile.attr)
     }
 }
 

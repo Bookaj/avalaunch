@@ -1,5 +1,5 @@
 use crate::errors::parse_nix_errors;
-use crate::generator::{compute_modules_hash, write_generated_imports};
+use crate::generator::{compute_modules_hash, expand_tilde, write_generated_imports};
 use crate::models::{
     AppState, DetectedTools, DiffEntry, DryBuildResult, Generation, GitInfo, NixError, NixModule,
     RepoStatus, SearchResult,
@@ -12,6 +12,47 @@ use std::process::Stdio;
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
+
+pub fn format_flake_target(repo_path: &str, flake_attr: Option<&str>) -> String {
+    let expanded = expand_tilde(repo_path.trim());
+    let base = expanded.to_string_lossy();
+    match flake_attr.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(attr) => format!("{}#{}", base, attr),
+        None => format!("{}#", base),
+    }
+}
+
+pub async fn discover_nixos_hosts(repo_path: &str) -> Vec<String> {
+    let expanded = expand_tilde(repo_path.trim());
+    let flake_path = expanded.join("flake.nix");
+    if !flake_path.exists() {
+        return Vec::new();
+    }
+    let out = Command::new("nix")
+        .env_remove("LD_LIBRARY_PATH")
+        .env_remove("LIBRARY_PATH")
+        .args([
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "eval",
+            "--json",
+            &format!("{}#nixosConfigurations", expanded.display()),
+            "--apply",
+            "builtins.attrNames",
+        ])
+        .current_dir("/tmp")
+        .output()
+        .await;
+
+    if let Ok(o) = out {
+        if o.status.success() {
+            if let Ok(hosts) = serde_json::from_slice::<Vec<String>>(&o.stdout) {
+                return hosts;
+            }
+        }
+    }
+    Vec::new()
+}
 
 pub fn which_exists(bin: &str) -> bool {
     std::process::Command::new("which")
@@ -222,22 +263,26 @@ pub async fn run_dry_build(
     app: &AppHandle,
     state: &AppState,
     repo_path: &str,
+    flake_attr: Option<&str>,
     modules: &[NixModule],
     sudo_password: Option<String>,
 ) -> Result<DryBuildResult, String> {
     if repo_path.trim().is_empty() {
         return Err("No repository selected.".to_string());
     }
+    let expanded_repo = expand_tilde(repo_path.trim());
+    let expanded_str = expanded_repo.to_string_lossy().to_string();
+    let flake_target = format_flake_target(repo_path, flake_attr);
     // Only write generated-imports.nix if the target repo is writable (e.g. skip for read-only /etc/nixos)
-    let probe = Path::new(repo_path).join(".nixdock-dry-probe");
+    let probe = expanded_repo.join(".nixdock-dry-probe");
     let is_writable = fs::write(&probe, "").is_ok();
     if is_writable {
         let _ = fs::remove_file(&probe);
-        write_generated_imports(repo_path, modules)?;
+        write_generated_imports(&expanded_str, modules)?;
     } else {
         let _ = app.emit(
             "log-line",
-            format!("[NixDock] {} is read-only; running dry-build without modifying generated-imports.nix", repo_path),
+            format!("[NixDock] {} is read-only; running dry-build without modifying generated-imports.nix", expanded_str),
         );
     }
     let module_hash = compute_modules_hash(modules);
@@ -274,23 +319,20 @@ pub async fn run_dry_build(
             "--log-format",
             "internal-json",
             "--flake",
-            &format!("{}#", repo_path),
+            &flake_target,
         ]);
         c
     } else if !is_writable && which_exists("pkexec") {
         let mut c = Command::new("pkexec");
+        c.env("SHELL", "/bin/sh");
         c.args([
             "nixos-rebuild",
             "dry-build",
             "--log-format",
             "internal-json",
             "--flake",
-            &format!("{}#", repo_path),
+            &flake_target,
         ]);
-        c
-    } else if use_nh {
-        let mut c = Command::new("nh");
-        c.args(["os", "build", "--dry", repo_path]);
         c
     } else {
         let mut c = Command::new("nixos-rebuild");
@@ -299,12 +341,12 @@ pub async fn run_dry_build(
             "--log-format",
             "internal-json",
             "--flake",
-            &format!("{}#", repo_path),
+            &flake_target,
         ]);
         c
     };
 
-    cmd.current_dir(repo_path)
+    cmd.current_dir(&expanded_str)
         .stdin(if sudo_password.is_some() {
             Stdio::piped()
         } else {
@@ -349,12 +391,17 @@ pub async fn run_dry_build(
     if let Some(stderr) = child.stderr.take() {
         let mut reader = BufReader::new(stderr).lines();
         while let Ok(Some(line)) = reader.next_line().await {
-            if let Some(payload) = parser.feed_line(&line) {
+            if let Some((payload, clean_log)) = parser.feed_line_with_log(&line) {
                 let _ = app.emit("build-progress", payload);
+                let _ = app.emit("raw-log-line", line);
+                if let Some(msg) = clean_log {
+                    let _ = app.emit("log-line", msg);
+                }
             } else {
                 full_log.push_str(&line);
                 full_log.push('\n');
-                let _ = app.emit("log-line", line);
+                let _ = app.emit("log-line", line.clone());
+                let _ = app.emit("raw-log-line", line);
             }
         }
     }
@@ -483,8 +530,13 @@ pub async fn compute_diff(repo_path: &str) -> Result<Vec<DiffEntry>, String> {
 pub async fn run_switch(
     app: &AppHandle,
     repo_path: &str,
+    flake_attr: Option<&str>,
     sudo_password: Option<String>,
 ) -> Result<String, String> {
+    let expanded_repo = expand_tilde(repo_path.trim());
+    let expanded_str = expanded_repo.to_string_lossy().to_string();
+    let flake_target = format_flake_target(repo_path, flake_attr);
+
     let mut cmd = if sudo_password.is_some() {
         let mut c = Command::new("sudo");
         c.args([
@@ -494,28 +546,38 @@ pub async fn run_switch(
             "nixos-rebuild",
             "switch",
             "--flake",
-            &format!("{}#", repo_path),
+            &flake_target,
         ]);
-        c
-    } else if which_exists("nh") {
-        let mut c = Command::new("nh");
-        c.args(["os", "switch", repo_path]);
         c
     } else if which_exists("nixos-rebuild") {
         if which_exists("pkexec") {
             let mut c = Command::new("pkexec");
-            c.args(["nixos-rebuild", "switch", "--flake", &format!("{}#", repo_path)]);
+            c.env("SHELL", "/bin/sh");
+            c.args([
+                "nixos-rebuild",
+                "switch",
+                "--log-format",
+                "internal-json",
+                "--flake",
+                &flake_target,
+            ]);
             c
         } else {
             let mut c = Command::new("nixos-rebuild");
-            c.args(["switch", "--flake", &format!("{}#", repo_path)]);
+            c.args([
+                "switch",
+                "--log-format",
+                "internal-json",
+                "--flake",
+                &flake_target,
+            ]);
             c
         }
     } else {
-        return Err("Neither 'nh' nor 'nixos-rebuild' is available on PATH.".to_string());
+        return Err("'nixos-rebuild' is not available on PATH.".to_string());
     };
 
-    cmd.current_dir(repo_path)
+    cmd.current_dir(&expanded_str)
         .stdin(if sudo_password.is_some() {
             Stdio::piped()
         } else {
@@ -532,17 +594,45 @@ pub async fn run_switch(
             drop(stdin);
         }
     }
+    let mut parser = NixProgressParser::new();
+    parser.phase = "activating".to_string();
+    let _ = app.emit("build-progress", parser.snapshot());
+
     let mut err_log = String::new();
     if let Some(stderr) = child.stderr.take() {
         let mut reader = BufReader::new(stderr).lines();
         while let Ok(Some(line)) = reader.next_line().await {
-            err_log.push_str(&line);
-            err_log.push('\n');
-            let _ = app.emit("log-line", line);
+            if let Some((payload, clean_log)) = parser.feed_line_with_log(&line) {
+                let _ = app.emit("build-progress", payload);
+                let _ = app.emit("raw-log-line", line);
+                if let Some(msg) = clean_log {
+                    let _ = app.emit("log-line", msg);
+                }
+            } else {
+                err_log.push_str(&line);
+                err_log.push('\n');
+                let _ = app.emit("log-line", line.clone());
+                let _ = app.emit("raw-log-line", line);
+            }
         }
     }
     let status = child.wait().await.map_err(|e| e.to_string())?;
-    if status.success() {
+    let success = status.success();
+    let _ = app.emit(
+        "build-finished",
+        BuildProgressPayload {
+            phase: if success { "done" } else { "failed" }.to_string(),
+            done: parser.done,
+            expected: parser.expected,
+            running: 0,
+            current_item: if success {
+                "System switched successfully".to_string()
+            } else {
+                "Switch failed".to_string()
+            },
+        },
+    );
+    if success {
         Ok("System switched successfully".to_string())
     } else {
         Err(if err_log.trim().is_empty() {
@@ -662,4 +752,22 @@ pub async fn list_generations() -> Result<Vec<Generation>, String> {
         }
     }
     Ok(gens)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_flake_target_with_tilde_and_host() {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/user".to_string());
+        let with_host = format_flake_target("~/Projects/nixos-homelab", Some("laptop"));
+        assert_eq!(with_host, format!("{}/Projects/nixos-homelab#laptop", home));
+
+        let empty_host = format_flake_target("~/Projects/nixos-homelab", Some("  "));
+        assert_eq!(empty_host, format!("{}/Projects/nixos-homelab#", home));
+
+        let none_host = format_flake_target("/etc/nixos", None);
+        assert_eq!(none_host, "/etc/nixos#");
+    }
 }

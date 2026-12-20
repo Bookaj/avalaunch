@@ -191,12 +191,21 @@ export const api = {
     requireBackendOrMock();
     return [];
   },
+  async setFlakeAttr(attr: string): Promise<string> {
+    if (isTauri()) return tauriInvoke("set_flake_attr", { attr });
+    return attr;
+  },
+  async listFlakeHosts(repoPath: string): Promise<string[]> {
+    if (isTauri()) return tauriInvoke("list_flake_hosts", { repoPath });
+    return [];
+  },
   async runDryBuild(
     modules: NixModule[],
-    sudoPassword?: string
+    sudoPassword?: string,
+    flakeAttr?: string
   ): Promise<DryBuildResult> {
     if (isTauri()) {
-      return tauriInvoke("run_dry_build", { modules, sudoPassword });
+      return tauriInvoke("run_dry_build", { modules, flakeAttr, sudoPassword });
     }
     requireBackendOrMock();
     return {
@@ -217,8 +226,14 @@ export const api = {
       summary: "Mock bisect complete",
     };
   },
-  async runSwitch(modules: NixModule[], sudoPassword?: string): Promise<string> {
-    if (isTauri()) return tauriInvoke("run_switch", { modules, sudoPassword });
+  async runSwitch(
+    modules: NixModule[],
+    sudoPassword?: string,
+    flakeAttr?: string
+  ): Promise<string> {
+    if (isTauri()) {
+      return tauriInvoke("run_switch", { modules, flakeAttr, sudoPassword });
+    }
     requireBackendOrMock();
     return "Mock switched";
   },
@@ -345,6 +360,14 @@ export const api = {
     if (isTauri()) return tauriInvoke("open_devshell", { dirPath });
     requireBackendOrMock();
   },
+  async openInFileManager(path: string): Promise<void> {
+    if (isTauri()) return tauriInvoke("open_in_file_manager", { path });
+  },
+  async runShellCommand(command: string, cwd?: string): Promise<string> {
+    if (isTauri()) return tauriInvoke("run_shell_command", { command, cwd });
+    requireBackendOrMock();
+    return "";
+  },
   async inspectFlakeCapabilities(flakeRef: string): Promise<FlakeCapability> {
     if (isTauri()) {
       return tauriInvoke("inspect_flake_capabilities", { flakeRef });
@@ -429,13 +452,22 @@ export const api = {
     requireBackendOrMock();
     throw new Error("Requires Tauri backend");
   },
-  async subscribeLogs(cb: (line: string) => void): Promise<() => void> {
+  async subscribeLogs(
+    cb: (line: string) => void,
+    onRaw?: (line: string) => void
+  ): Promise<() => void> {
     if (!isTauri()) return () => {};
     const { listen } = await import("@tauri-apps/api/event");
-    const unlisten = await listen<string>("log-line", (event) => {
+    const u1 = await listen<string>("log-line", (event) => {
       cb(event.payload);
     });
-    return unlisten;
+    const u2 = onRaw
+      ? await listen<string>("raw-log-line", (event) => onRaw(event.payload))
+      : () => {};
+    return () => {
+      u1();
+      u2();
+    };
   },
   async subscribeBuildProgress(
     onProgress: (p: BuildProgressPayload) => void,

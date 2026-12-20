@@ -38,11 +38,27 @@ async fn e2e_search_packages_real_nix_cli() {
 #[tokio::test]
 async fn e2e_flakehub_catalog_query() {
     // Either succeeds with real results or returns a real network/API error (never panics)
-    match flakehub::search_flakehub("nix").await {
-        Ok(items) => {
-            println!("FlakeHub returned {} item(s)", items.len());
+    match (
+        flakehub::search_flakehub("").await,
+        flakehub::search_flakehub("neovim").await,
+    ) {
+        (Ok(all_items), Ok(neovim_items)) => {
+            println!(
+                "FlakeHub returned {} default item(s), {} neovim item(s)",
+                all_items.len(),
+                neovim_items.len()
+            );
+            assert!(
+                !neovim_items.is_empty(),
+                "Expected FlakeHub search for 'neovim' to return results"
+            );
+            assert_ne!(
+                all_items.first().map(|i| &i.full_name),
+                neovim_items.first().map(|i| &i.full_name),
+                "Expected FlakeHub search for 'neovim' to differ from unfiltered list"
+            );
         }
-        Err(err) => {
+        (Err(err), _) | (_, Err(err)) => {
             println!("FlakeHub returned real error (offline/rate-limit): {}", err);
         }
     }

@@ -219,7 +219,18 @@ export const MenuStrip: React.FC<{ onOpenMigrate?: () => void }> = ({
             <button
               className={menuItemClass}
               onClick={() => {
-                api.launchExternalTool("x-terminal-emulator");
+                const dir = useNixDockStore.getState().repoStatus?.path || "~";
+                api.openInFileManager(dir);
+                setOpenMenu(null);
+              }}
+            >
+              <span>Open Repo in File Manager</span>
+            </button>
+            <button
+              className={menuItemClass}
+              onClick={() => {
+                const dir = useNixDockStore.getState().repoStatus?.path || "~";
+                api.openDevShell(dir);
                 setOpenMenu(null);
               }}
             >

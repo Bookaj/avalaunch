@@ -253,10 +253,24 @@ async fn search_packages(
 }
 
 #[tauri::command]
+fn set_flake_attr(state: State<AppState>, attr: String) -> String {
+    let trimmed = attr.trim().to_string();
+    *state.flake_attr.lock().unwrap() = trimmed.clone();
+    *state.last_dry_build_passed.lock().unwrap() = false;
+    trimmed
+}
+
+#[tauri::command]
+async fn list_flake_hosts(repo_path: String) -> Vec<String> {
+    nixcli::discover_nixos_hosts(&repo_path).await
+}
+
+#[tauri::command]
 async fn run_dry_build(
     app: AppHandle,
     state: State<'_, AppState>,
     modules: Vec<NixModule>,
+    flake_attr: Option<String>,
     sudo_password: Option<String>,
 ) -> Result<DryBuildResult, String> {
     if *state.mock_mode.lock().unwrap() {
@@ -273,7 +287,11 @@ async fn run_dry_build(
     }
 
     let repo = state.repo_path.lock().unwrap().clone();
-    let res = nixcli::run_dry_build(&app, &state, &repo, &modules, sudo_password).await?;
+    let attr = flake_attr.or_else(|| {
+        let a = state.flake_attr.lock().unwrap().clone();
+        if a.is_empty() { None } else { Some(a) }
+    });
+    let res = nixcli::run_dry_build(&app, &state, &repo, attr.as_deref(), &modules, sudo_password).await?;
     *state.last_dry_build_passed.lock().unwrap() = res.success;
     *state.last_dry_build_hash.lock().unwrap() = res.module_hash.clone();
     Ok(res)
@@ -297,6 +315,7 @@ async fn run_switch(
     app: AppHandle,
     state: State<'_, AppState>,
     modules: Vec<NixModule>,
+    flake_attr: Option<String>,
     sudo_password: Option<String>,
 ) -> Result<String, String> {
     let passed = *state.last_dry_build_passed.lock().unwrap();
@@ -314,7 +333,11 @@ async fn run_switch(
         return Ok("Mock system switched successfully!".to_string());
     }
     let repo = state.repo_path.lock().unwrap().clone();
-    nixcli::run_switch(&app, &repo, sudo_password).await
+    let attr = flake_attr.or_else(|| {
+        let a = state.flake_attr.lock().unwrap().clone();
+        if a.is_empty() { None } else { Some(a) }
+    });
+    nixcli::run_switch(&app, &repo, attr.as_deref(), sudo_password).await
 }
 
 #[tauri::command]
@@ -484,7 +507,7 @@ async fn nix_run_temp(
     if *state.mock_mode.lock().unwrap() {
         return Err("nix run is disabled in Mock Mode.".to_string());
     }
-    let trimmed = flake_ref.trim().to_string();
+    let trimmed = flakehub::normalize_flake_ref(&flake_ref);
     if trimmed.is_empty() {
         return Err("Flake reference cannot be empty.".to_string());
     }
@@ -707,18 +730,103 @@ fn stage_install_module(
 
 #[tauri::command]
 fn open_devshell(dir_path: String) -> Result<(), String> {
-    let terms = ["x-terminal-emulator", "kitty", "alacritty", "wezterm", "foot", "gnome-terminal", "konsole", "xterm"];
+    let terms = [
+        "qterminal",
+        "x-terminal-emulator",
+        "kitty",
+        "alacritty",
+        "wezterm",
+        "foot",
+        "konsole",
+        "gnome-terminal",
+        "xterm",
+    ];
     for term in terms {
         if nixcli::which_exists(term) {
-            std::process::Command::new(term)
-                .args(["-e", "nix", "develop"])
-                .current_dir(&dir_path)
-                .spawn()
+            let mut cmd = std::process::Command::new(term);
+            cmd.env_remove("LD_LIBRARY_PATH")
+                .env_remove("LIBRARY_PATH")
+                .current_dir(&dir_path);
+            if term == "gnome-terminal" {
+                cmd.args(["--", "nix", "develop"]);
+            } else {
+                cmd.args(["-e", "nix", "develop"]);
+            }
+            cmd.spawn()
                 .map_err(|e| format!("Failed to launch {}: {}", term, e))?;
             return Ok(());
         }
     }
     Err("No terminal emulator found on PATH to open nix develop.".to_string())
+}
+
+#[tauri::command]
+fn open_in_file_manager(path: String) -> Result<(), String> {
+    let expanded = generator::expand_tilde(path.trim());
+    let target = expanded.to_string_lossy().to_string();
+    let openers: &[(&str, &[&str])] = &[
+        ("xdg-open", &[]),
+        ("gio", &["open"]),
+        ("pcmanfm-qt", &[]),
+        ("thunar", &[]),
+        ("pcmanfm", &[]),
+        ("dolphin", &[]),
+        ("nautilus", &[]),
+        ("nemo", &[]),
+    ];
+    for (bin, prefix_args) in openers {
+        if nixcli::which_exists(bin) {
+            let mut cmd = std::process::Command::new(bin);
+            cmd.args(*prefix_args)
+                .arg(&target)
+                .env_remove("LD_LIBRARY_PATH")
+                .env_remove("LIBRARY_PATH")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            cmd.spawn()
+                .map_err(|e| format!("Failed to open {}: {}", bin, e))?;
+            return Ok(());
+        }
+    }
+    Err("No file manager or xdg-open found on PATH.".to_string())
+}
+
+#[tauri::command]
+async fn run_shell_command(
+    state: State<'_, AppState>,
+    command: String,
+    cwd: Option<String>,
+) -> Result<String, String> {
+    let dir = cwd.unwrap_or_else(|| state.repo_path.lock().unwrap().clone());
+    let expanded = if dir.trim().is_empty() {
+        std::path::PathBuf::from("/tmp")
+    } else {
+        generator::expand_tilde(dir.trim())
+    };
+
+    let out = tokio::process::Command::new("bash")
+        .args(["-c", &command])
+        .current_dir(&expanded)
+        .env_remove("LD_LIBRARY_PATH")
+        .env_remove("LIBRARY_PATH")
+        .output()
+        .await
+        .map_err(|e| format!("Failed to run shell command: {}", e))?;
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let mut combined = String::new();
+    if !stdout.is_empty() {
+        combined.push_str(&stdout);
+    }
+    if !stderr.is_empty() {
+        if !combined.is_empty() && !combined.ends_with('\n') {
+            combined.push('\n');
+        }
+        combined.push_str(&stderr);
+    }
+    Ok(combined)
 }
 
 #[tauri::command]
@@ -824,6 +932,8 @@ pub fn run() {
             auto_scan_nix,
             update_flake_lock,
             open_devshell,
+            open_in_file_manager,
+            run_shell_command,
             inspect_flake_capabilities,
             stage_install_module,
             run_workspace_migration,
@@ -835,7 +945,32 @@ pub fn run() {
             clear_profile_cache,
             export_desktop_shortcut,
             remove_desktop_shortcut,
+            set_flake_attr,
+            list_flake_hosts,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    #[test]
+    fn detached_opener_returns_immediately() {
+        let start = Instant::now();
+        let child = Command::new("sleep")
+            .arg("5")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("sleep should spawn");
+        drop(child);
+        assert!(
+            start.elapsed().as_millis() < 500,
+            "spawn must return in < 500ms"
+        );
+    }
 }

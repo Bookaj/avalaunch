@@ -29,10 +29,13 @@ impl NixProgressParser {
         }
     }
 
-    pub fn feed_line(&mut self, line: &str) -> Option<BuildProgressPayload> {
-        let json_str = line.trim().strip_prefix("@nix ")?;
+    pub fn feed_line_with_log(&mut self, line: &str) -> Option<(BuildProgressPayload, Option<String>)> {
+        let trimmed = line.trim();
+        let idx = trimmed.find("@nix ")?;
+        let json_str = &trimmed[idx + "@nix ".len()..];
         let val: serde_json::Value = serde_json::from_str(json_str).ok()?;
         let action = val.get("action").and_then(|v| v.as_str())?;
+        let mut clean_log: Option<String> = None;
 
         match action {
             "setExpected" => {
@@ -49,7 +52,22 @@ impl NixProgressParser {
                         self.phase = "building".to_string();
                     }
                     if let Some(short) = extract_store_name(text) {
-                        self.current_item = short;
+                        self.current_item = short.clone();
+                        let count_prefix = if self.expected > 0 {
+                            format!("[{}/{}] ", self.done, self.expected)
+                        } else {
+                            String::new()
+                        };
+                        let verb = if self.phase == "downloading" {
+                            "Downloading"
+                        } else if self.phase == "building" {
+                            "Building"
+                        } else {
+                            "Starting"
+                        };
+                        clean_log = Some(format!("{}{} {}...", count_prefix, verb, short));
+                    } else if !text.trim().is_empty() {
+                        clean_log = Some(text.trim().to_string());
                     }
                 }
             }
@@ -58,7 +76,6 @@ impl NixProgressParser {
                 self.done += 1;
             }
             "result" => {
-                // Nix progress result events carry fields: [done, expected, running, failed]
                 if val.get("type").and_then(|v| v.as_u64()) == Some(105) {
                     if let Some(fields) = val.get("fields").and_then(|v| v.as_array()) {
                         if let Some(d) = fields.first().and_then(|v| v.as_u64()) {
@@ -76,7 +93,11 @@ impl NixProgressParser {
             _ => {}
         }
 
-        Some(self.snapshot())
+        Some((self.snapshot(), clean_log))
+    }
+
+    pub fn feed_line(&mut self, line: &str) -> Option<BuildProgressPayload> {
+        self.feed_line_with_log(line).map(|(p, _)| p)
     }
 
     pub fn snapshot(&self) -> BuildProgressPayload {

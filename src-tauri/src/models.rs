@@ -257,6 +257,7 @@ pub struct DetectedTools {
 
 pub struct AppState {
     pub repo_path: Mutex<String>,
+    pub flake_attr: Mutex<String>,
     pub mock_mode: Mutex<bool>,
     pub last_dry_build_passed: Mutex<bool>,
     pub last_dry_build_hash: Mutex<String>,
@@ -271,6 +272,7 @@ impl AppState {
         let explicit_mock = std::env::args().any(|a| a == "--mock");
         Self {
             repo_path: Mutex::new(String::new()),
+            flake_attr: Mutex::new(String::new()),
             mock_mode: Mutex::new(explicit_mock),
             last_dry_build_passed: Mutex::new(false),
             last_dry_build_hash: Mutex::new(String::new()),

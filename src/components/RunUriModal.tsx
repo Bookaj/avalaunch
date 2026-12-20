@@ -11,6 +11,44 @@ interface Candidate {
   source: "FlakeHub" | "nixpkgs" | "local";
 }
 
+function normalizeFlakeRef(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const hashIdx = trimmed.indexOf("#");
+  const base = hashIdx >= 0 ? trimmed.slice(0, hashIdx).trim() : trimmed;
+  const fragment = hashIdx >= 0 ? trimmed.slice(hashIdx + 1).trim() : "";
+
+  const lower = base.toLowerCase();
+  const isArchive =
+    lower.endsWith(".tar.gz") ||
+    lower.endsWith(".tgz") ||
+    lower.endsWith(".tar.xz") ||
+    lower.endsWith(".tar.bz2") ||
+    lower.endsWith(".zip");
+
+  let normBase = base;
+  if (!isArchive && !lower.startsWith("https://flakehub.com/")) {
+    const ghMatch = base.match(
+      /^https?:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?(?:\/tree\/(.+?))?\/?$/i
+    );
+    const glMatch = base.match(
+      /^https?:\/\/gitlab\.com\/([^/]+)\/([^/]+?)(?:\.git)?(?:\/-\/tree\/(.+?)|\/tree\/(.+?))?\/?$/i
+    );
+    if (ghMatch) {
+      const [, owner, repo, branch] = ghMatch;
+      normBase = branch ? `github:${owner}/${repo}/${branch}` : `github:${owner}/${repo}`;
+    } else if (glMatch) {
+      const [, owner, repo, branchA, branchB] = glMatch;
+      const branch = branchA || branchB;
+      normBase = branch ? `gitlab:${owner}/${repo}/${branch}` : `gitlab:${owner}/${repo}`;
+    } else if (lower.startsWith("https://codeberg.org/") || lower.startsWith("http://codeberg.org/")) {
+      normBase = `git+${base.replace(/\/+$/, "").replace(/\.git$/, "")}`;
+    }
+  }
+
+  return fragment ? `${normBase}#${fragment}` : normBase;
+}
+
 export const RunUriModal: React.FC = () => {
   const {
     runUriModalOpen,
@@ -105,9 +143,11 @@ export const RunUriModal: React.FC = () => {
   if (!runUriModalOpen) return null;
 
   const checkCapabilities = async (targetRef: string) => {
+    const normalized = normalizeFlakeRef(targetRef);
     setCheckingCap(true);
+    setCatalogError(null);
     try {
-      const cap = await api.inspectFlakeCapabilities(targetRef);
+      const cap = await api.inspectFlakeCapabilities(normalized);
       setCapability(cap);
     } catch (e) {
       setCapability(null);
@@ -120,13 +160,18 @@ export const RunUriModal: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (capability && !capability.runnable) return;
+    const normalized = normalizeFlakeRef(flakeRef);
     const args = argsText
       .trim()
       .split(/\s+/)
       .filter(Boolean);
     setRunUriModalOpen(false);
-    await runTemporary(flakeRef, args, allowUnfree);
+    await runTemporary(normalized, args, allowUnfree);
   };
+
+  const normalizedPreview = normalizeFlakeRef(flakeRef);
+  const showNormalizedHint =
+    normalizedPreview.length > 0 && normalizedPreview !== flakeRef.trim();
 
   const runBlocked = capability !== null && !capability.runnable;
 
@@ -171,6 +216,7 @@ export const RunUriModal: React.FC = () => {
                   setFlakeRef(e.target.value);
                   setVerifiedSelected(false);
                   setCapability(null);
+                  setCatalogError(null);
                 }}
                 placeholder="Search nixpkgs / FlakeHub or enter github:owner/repo..."
                 className="flex-1 h-7 px-2 font-mono rounded-[4px] bg-white dark:bg-[#1e1e1e] border border-gray-300 dark:border-neutral-700"
@@ -184,6 +230,11 @@ export const RunUriModal: React.FC = () => {
                 {checkingCap ? "Checking..." : "Check"}
               </button>
             </div>
+            {showNormalizedHint && (
+              <div className="mt-1 text-[10px] font-mono text-[#0067c0] dark:text-blue-400">
+                Flake ref: {normalizedPreview}
+              </div>
+            )}
           </div>
 
           {capability && (
@@ -233,9 +284,8 @@ export const RunUriModal: React.FC = () => {
                     setFlakeRef(c.ref);
                     setVerifiedSelected(true);
                     setCapability(null);
-                    if (c.source === "FlakeHub" || c.source === "local") {
-                      checkCapabilities(c.ref);
-                    }
+                    setCatalogError(null);
+                    checkCapabilities(c.ref);
                   }}
                   className="w-full text-left px-2.5 py-1.5 border-b last:border-b-0 border-gray-200 dark:border-neutral-800 hover:bg-[#eff6fc] dark:hover:bg-[#1a3a5c]/40 flex items-center justify-between gap-2"
                 >
@@ -291,11 +341,12 @@ export const RunUriModal: React.FC = () => {
               type="button"
               disabled={runBlocked || !flakeRef.trim()}
               onClick={async () => {
-                const name = flakeRef.split(/[#/]/).pop() || flakeRef;
+                const normalized = normalizeFlakeRef(flakeRef);
+                const name = normalized.split(/[#/]/).pop() || normalized;
                 await api.saveLaunchProfile({
                   id: "",
                   name,
-                  uri: flakeRef,
+                  uri: normalized,
                   attr: "default",
                   cwd: "/tmp",
                   args: argsText.trim().split(/\s+/).filter(Boolean),

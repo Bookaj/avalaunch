@@ -3,8 +3,14 @@ import { Lock, X } from "lucide-react";
 import { useNixDockStore } from "../store";
 
 export const PasswordModal: React.FC = () => {
-  const { sudoPromptAction, setSudoPromptAction, runDryBuild, runSwitch } =
-    useNixDockStore();
+  const {
+    sudoPromptAction,
+    setSudoPromptAction,
+    runDryBuild,
+    runSwitch,
+    repoStatus,
+    flakeAttr,
+  } = useNixDockStore();
   const [password, setPassword] = useState("");
 
   if (!sudoPromptAction) return null;
@@ -47,9 +53,12 @@ export const PasswordModal: React.FC = () => {
             <strong>
               {sudoPromptAction === "dry_build" ? "Dry-Build" : "Switch"}
             </strong>{" "}
-            on <code className="font-mono">/etc/nixos</code>. It is passed once
+            on <code className="font-mono">{repoStatus?.path || "/etc/nixos"}#{flakeAttr}</code>. It is passed once
             and never stored.
           </p>
+          <div className="p-1.5 rounded-[4px] bg-[#fafafa] dark:bg-[#1e1e1e] border border-gray-200 dark:border-neutral-700 font-mono text-[10px] text-gray-600 dark:text-neutral-400 truncate">
+            nixos-rebuild {sudoPromptAction === "dry_build" ? "dry-build" : "switch"} --flake {repoStatus?.path || "/etc/nixos"}#{flakeAttr}
+          </div>
           <input
             type="password"
             autoFocus

@@ -44,6 +44,9 @@ export const Toolbar: React.FC = () => {
     runFlakeCheckForSelected,
     updateSelectedFlakeLock,
     openSelectedDevShell,
+    flakeAttr,
+    availableHosts,
+    setFlakeAttr,
   } = useNixDockStore();
 
   const selectedMod = modules.find((m) => m.id === selectedModuleId);
@@ -104,10 +107,28 @@ export const Toolbar: React.FC = () => {
           </span>
         </button>
         {repoStatus && (
-          <div className="flex items-center gap-1 px-2 py-1 rounded-[4px] bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[11px] font-medium">
-            <Lock className="w-3 h-3" />
-            <span>flake.lock: {repoStatus.lock_status}</span>
-          </div>
+          <>
+            <div className="flex items-center items-center gap-1 px-2 py-1 rounded-[4px] bg-white dark:bg-[#1e1e1e] border border-gray-300 dark:border-neutral-700 text-xs">
+              <span className="text-gray-400 font-mono">#</span>
+              <input
+                list="nixos-hosts-list"
+                value={flakeAttr}
+                onChange={(e) => setFlakeAttr(e.target.value)}
+                placeholder="host"
+                title="Flake host attribute (e.g. laptop)"
+                className="w-20 bg-transparent font-mono text-xs focus:outline-none"
+              />
+              <datalist id="nixos-hosts-list">
+                {availableHosts.map((h) => (
+                  <option key={h} value={h} />
+                ))}
+              </datalist>
+            </div>
+            <div className="flex items-center gap-1 px-2 py-1 rounded-[4px] bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[11px] font-medium">
+              <Lock className="w-3 h-3" />
+              <span>flake.lock: {repoStatus.lock_status}</span>
+            </div>
+          </>
         )}
       </div>
 

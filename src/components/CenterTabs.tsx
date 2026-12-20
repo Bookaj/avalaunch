@@ -49,6 +49,14 @@ export const CenterTabs: React.FC = () => {
   } = useNixDockStore();
 
   const [followsNixpkgs, setFollowsNixpkgs] = useState(true);
+  const [fhPage, setFhPage] = useState(1);
+  const FH_PAGE_SIZE = 50;
+  const fhTotalPages = Math.max(1, Math.ceil(flakeHubResults.length / FH_PAGE_SIZE));
+  const fhCurrentPage = Math.min(fhPage, fhTotalPages);
+  const pagedFlakeHubResults = flakeHubResults.slice(
+    (fhCurrentPage - 1) * FH_PAGE_SIZE,
+    fhCurrentPage * FH_PAGE_SIZE
+  );
   const [capCache, setCapCache] = useState<Record<string, FlakeCapability>>({});
   const [installTarget, setInstallTarget] = useState<{
     path: string;
@@ -233,7 +241,7 @@ export const CenterTabs: React.FC = () => {
                         ) : (
                           <CircleSlash className="w-3.5 h-3.5 text-gray-400 shrink-0" />
                         )}
-                        <span className="truncate max-w-[240px]" title={m.rel_path}>
+                        <span className="truncate max-w-[165px] xl:max-w-[230px]" title={m.rel_path}>
                           {m.rel_path}
                         </span>
                       </div>
@@ -259,7 +267,7 @@ export const CenterTabs: React.FC = () => {
                       </span>
                     </td>
                     <td
-                      className="py-1.5 px-2 text-right space-x-1 whitespace-nowrap"
+                      className="py-1.5 px-1.5 text-right space-x-1 whitespace-nowrap"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <button
@@ -413,6 +421,36 @@ export const CenterTabs: React.FC = () => {
                 </tbody>
               </table>
             )}
+            {flakeHubResults.length > FH_PAGE_SIZE && (
+              <div className="flex items-center justify-between pt-2 border-t border-gray-200 dark:border-neutral-800 text-[11px] text-gray-600 dark:text-neutral-400">
+                <span>
+                  Showing {(fhCurrentPage - 1) * FH_PAGE_SIZE + 1}–
+                  {Math.min(fhCurrentPage * FH_PAGE_SIZE, flakeHubResults.length)} of{" "}
+                  {flakeHubResults.length}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={fhCurrentPage <= 1}
+                    onClick={() => setFhPage((p) => Math.max(1, p - 1))}
+                    className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700 disabled:opacity-40"
+                  >
+                    Prev
+                  </button>
+                  <span className="font-mono">
+                    Page {fhCurrentPage} / {fhTotalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={fhCurrentPage >= fhTotalPages}
+                    onClick={() => setFhPage((p) => Math.min(fhTotalPages, p + 1))}
+                    className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700 disabled:opacity-40"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -473,6 +511,36 @@ export const CenterTabs: React.FC = () => {
                 </tbody>
               </table>
             )}
+            {flakeHubResults.length > FH_PAGE_SIZE && (
+              <div className="flex items-center justify-between pt-2 border-t border-gray-200 dark:border-neutral-800 text-[11px] text-gray-600 dark:text-neutral-400">
+                <span>
+                  Showing {(fhCurrentPage - 1) * FH_PAGE_SIZE + 1}–
+                  {Math.min(fhCurrentPage * FH_PAGE_SIZE, flakeHubResults.length)} of{" "}
+                  {flakeHubResults.length}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={fhCurrentPage <= 1}
+                    onClick={() => setFhPage((p) => Math.max(1, p - 1))}
+                    className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700 disabled:opacity-40"
+                  >
+                    Prev
+                  </button>
+                  <span className="font-mono">
+                    Page {fhCurrentPage} / {fhTotalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={fhCurrentPage >= fhTotalPages}
+                    onClick={() => setFhPage((p) => Math.min(fhTotalPages, p + 1))}
+                    className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700 disabled:opacity-40"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -481,6 +549,7 @@ export const CenterTabs: React.FC = () => {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                setFhPage(1);
                 searchFlakeHub(flakeHubQuery);
               }}
               className="flex items-center gap-2"
@@ -527,7 +596,7 @@ export const CenterTabs: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {flakeHubResults.map((fh) => (
+                  {pagedFlakeHubResults.map((fh) => (
                     <tr
                       key={fh.full_name}
                       className="border-b border-gray-200 dark:border-neutral-800 hover:bg-gray-50 dark:hover:bg-neutral-800/50"
@@ -610,6 +679,36 @@ export const CenterTabs: React.FC = () => {
                   ))}
                 </tbody>
               </table>
+            )}
+            {flakeHubResults.length > FH_PAGE_SIZE && (
+              <div className="flex items-center justify-between pt-2 border-t border-gray-200 dark:border-neutral-800 text-[11px] text-gray-600 dark:text-neutral-400">
+                <span>
+                  Showing {(fhCurrentPage - 1) * FH_PAGE_SIZE + 1}–
+                  {Math.min(fhCurrentPage * FH_PAGE_SIZE, flakeHubResults.length)} of{" "}
+                  {flakeHubResults.length}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={fhCurrentPage <= 1}
+                    onClick={() => setFhPage((p) => Math.max(1, p - 1))}
+                    className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700 disabled:opacity-40"
+                  >
+                    Prev
+                  </button>
+                  <span className="font-mono">
+                    Page {fhCurrentPage} / {fhTotalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={fhCurrentPage >= fhTotalPages}
+                    onClick={() => setFhPage((p) => Math.min(fhTotalPages, p + 1))}
+                    className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700 disabled:opacity-40"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
             )}
           </div>
         )}
@@ -722,6 +821,36 @@ export const CenterTabs: React.FC = () => {
                 </tbody>
               </table>
             )}
+            {flakeHubResults.length > FH_PAGE_SIZE && (
+              <div className="flex items-center justify-between pt-2 border-t border-gray-200 dark:border-neutral-800 text-[11px] text-gray-600 dark:text-neutral-400">
+                <span>
+                  Showing {(fhCurrentPage - 1) * FH_PAGE_SIZE + 1}–
+                  {Math.min(fhCurrentPage * FH_PAGE_SIZE, flakeHubResults.length)} of{" "}
+                  {flakeHubResults.length}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={fhCurrentPage <= 1}
+                    onClick={() => setFhPage((p) => Math.max(1, p - 1))}
+                    className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700 disabled:opacity-40"
+                  >
+                    Prev
+                  </button>
+                  <span className="font-mono">
+                    Page {fhCurrentPage} / {fhTotalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={fhCurrentPage >= fhTotalPages}
+                    onClick={() => setFhPage((p) => Math.min(fhTotalPages, p + 1))}
+                    className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700 disabled:opacity-40"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -759,6 +888,36 @@ export const CenterTabs: React.FC = () => {
                   ))}
                 </tbody>
               </table>
+            )}
+            {flakeHubResults.length > FH_PAGE_SIZE && (
+              <div className="flex items-center justify-between pt-2 border-t border-gray-200 dark:border-neutral-800 text-[11px] text-gray-600 dark:text-neutral-400">
+                <span>
+                  Showing {(fhCurrentPage - 1) * FH_PAGE_SIZE + 1}–
+                  {Math.min(fhCurrentPage * FH_PAGE_SIZE, flakeHubResults.length)} of{" "}
+                  {flakeHubResults.length}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={fhCurrentPage <= 1}
+                    onClick={() => setFhPage((p) => Math.max(1, p - 1))}
+                    className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700 disabled:opacity-40"
+                  >
+                    Prev
+                  </button>
+                  <span className="font-mono">
+                    Page {fhCurrentPage} / {fhTotalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={fhCurrentPage >= fhTotalPages}
+                    onClick={() => setFhPage((p) => Math.min(fhTotalPages, p + 1))}
+                    className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700 disabled:opacity-40"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
             )}
           </div>
         )}

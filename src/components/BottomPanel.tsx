@@ -1,6 +1,7 @@
-import React from "react";
-import { ChevronDown, ChevronUp, Square } from "lucide-react";
+import React, { useState } from "react";
+import { ChevronDown, ChevronUp, Square, Terminal } from "lucide-react";
 import { useNixDockStore } from "../store";
+import { api } from "../api";
 
 export const BottomPanel: React.FC<{ height?: number }> = ({ height = 192 }) => {
   const {
@@ -10,11 +11,24 @@ export const BottomPanel: React.FC<{ height?: number }> = ({ height = 192 }) => 
     setBottomTab,
     errors,
     logs,
+    rawLogs,
     gitInfo,
     goToErrorLine,
     nixRunActive,
     stopTemporaryRun,
+    repoStatus,
+    flakeAttr,
+    buildOp,
   } = useNixDockStore();
+
+  const [shellInput, setShellInput] = useState("");
+  const [shellOutput, setShellOutput] = useState<string[]>([]);
+  const [shellBusy, setShellBusy] = useState(false);
+  const [showRawJson, setShowRawJson] = useState(false);
+
+  const lastGuiCmd = `nixos-rebuild ${
+    buildOp === "Switch" ? "switch" : "dry-build"
+  } --flake ${repoStatus?.path || "/etc/nixos"}#${flakeAttr}`;
 
   const tabClass = (active: boolean) =>
     `px-3 py-1 text-xs font-medium border-b-2 transition-colors flex items-center gap-1.5 ${
@@ -55,6 +69,13 @@ export const BottomPanel: React.FC<{ height?: number }> = ({ height = 192 }) => 
             className={tabClass(bottomTab === "git")}
           >
             Git Diff
+          </button>
+          <button
+            onClick={() => setBottomTab("shell")}
+            className={tabClass(bottomTab === "shell")}
+          >
+            <Terminal className="w-3 h-3" />
+            Shell
           </button>
         </div>
 
@@ -131,9 +152,22 @@ export const BottomPanel: React.FC<{ height?: number }> = ({ height = 192 }) => 
           )}
 
           {bottomTab === "log" && (
-            <pre className="p-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-gray-800 dark:text-neutral-200">
-              {logs.join("\n")}
-            </pre>
+            <div className="p-2 space-y-1">
+              <div className="flex justify-end">
+                <label className="inline-flex items-center gap-1.5 text-[10px] text-gray-500 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={showRawJson}
+                    onChange={(e) => setShowRawJson(e.target.checked)}
+                    className="accent-[#0067c0]"
+                  />
+                  Raw JSON
+                </label>
+              </div>
+              <pre className="font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-gray-800 dark:text-neutral-200">
+                {(showRawJson ? rawLogs : logs).join("\n")}
+              </pre>
+            </div>
           )}
 
           {bottomTab === "git" && (
@@ -150,6 +184,63 @@ export const BottomPanel: React.FC<{ height?: number }> = ({ height = 192 }) => 
                   {gitInfo.diff || (gitInfo.status_porcelain ? "(no unstaged diff)" : "Clean working tree.")}
                 </pre>
               </div>
+            </div>
+          )}
+
+          {bottomTab === "shell" && (
+            <div className="h-full flex flex-col p-2 gap-1.5 font-mono text-[11px]">
+              <div className="flex items-center justify-between gap-2 shrink-0">
+                <span className="text-gray-500 truncate">
+                  cwd: {repoStatus?.path || "/tmp"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShellInput(lastGuiCmd)}
+                  className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700 text-[10px]"
+                >
+                  Paste last GUI command
+                </button>
+              </div>
+              <pre className="flex-1 overflow-auto p-1.5 rounded-[4px] bg-[#fafafa] dark:bg-[#181818] border border-gray-200 dark:border-neutral-800 whitespace-pre-wrap">
+                {shellOutput.length === 0
+                  ? "Interactive repo shell ready. Type a command below."
+                  : shellOutput.join("\n")}
+              </pre>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!shellInput.trim() || shellBusy) return;
+                  const cmd = shellInput.trim();
+                  setShellInput("");
+                  setShellBusy(true);
+                  setShellOutput((prev) => [...prev, `$ ${cmd}`]);
+                  try {
+                    const out = await api.runShellCommand(cmd, repoStatus?.path);
+                    if (out) setShellOutput((prev) => [...prev, out]);
+                  } catch (err) {
+                    setShellOutput((prev) => [...prev, `[error] ${String(err)}`]);
+                  } finally {
+                    setShellBusy(false);
+                  }
+                }}
+                className="flex items-center gap-1.5 shrink-0"
+              >
+                <span className="text-[#0067c0] font-bold">$</span>
+                <input
+                  type="text"
+                  value={shellInput}
+                  onChange={(e) => setShellInput(e.target.value)}
+                  placeholder="Enter shell command..."
+                  className="flex-1 h-6 px-2 rounded-[4px] bg-white dark:bg-[#1e1e1e] border border-gray-300 dark:border-neutral-700 focus:outline-none focus:border-[#0067c0]"
+                />
+                <button
+                  type="submit"
+                  disabled={shellBusy}
+                  className="h-6 px-2.5 rounded-[4px] bg-[#0067c0] text-white text-[11px] disabled:opacity-50"
+                >
+                  Run
+                </button>
+              </form>
             </div>
           )}
         </div>

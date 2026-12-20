@@ -42,7 +42,7 @@ function loadDefaultInstallTarget(): Scope {
 }
 
 export type CenterTab = "modules" | "discovered" | "search" | "flakehub" | "launchers" | "diff";
-export type BottomTab = "errors" | "log" | "git";
+export type BottomTab = "errors" | "log" | "git" | "shell";
 export type EditorMode =
   | "module"
   | "generated"
@@ -79,10 +79,13 @@ interface NixDockState {
   nixRunActive: boolean;
   allowUnfree: boolean;
   defaultInstallTarget: Scope;
+  flakeAttr: string;
+  availableHosts: string[];
 
   errors: NixError[];
   diffs: DiffEntry[];
   logs: string[];
+  rawLogs: string[];
   gitInfo: GitInfo;
   generations: Generation[];
   tools: DetectedTools | null;
@@ -91,6 +94,15 @@ interface NixDockState {
   lastDryBuildText: string;
   busy: boolean;
   buildProgress: BuildProgressPayload | null;
+  buildOp: "Dry-Build" | "Switch" | null;
+  buildTerminal: {
+    op: "Dry-Build" | "Switch";
+    success: boolean;
+    done: number;
+    expected: number;
+    phase: string;
+    currentItem: string;
+  } | null;
   sudoPromptAction: "dry_build" | "switch" | null;
 
   discoveredFlakes: DiscoveredFlake[];
@@ -132,6 +144,8 @@ interface NixDockState {
   setRunUriModalOpen: (open: boolean) => void;
   setAllowUnfree: (allow: boolean) => void;
   setDefaultInstallTarget: (target: Scope) => void;
+  setFlakeAttr: (attr: string) => Promise<void>;
+  refreshFlakeHosts: (repoPath: string) => Promise<void>;
   runTemporary: (flakeRef: string, args?: string[], allowUnfreeOverride?: boolean) => Promise<void>;
   stopTemporaryRun: () => Promise<void>;
 
@@ -147,6 +161,7 @@ interface NixDockState {
   runBisect: () => Promise<void>;
   runSwitch: (sudoPassword?: string) => Promise<void>;
   setSudoPromptAction: (action: "dry_build" | "switch" | null) => void;
+  dismissBuildTerminal: () => void;
   runRollback: () => Promise<void>;
   goToErrorLine: (file: string, line: number) => Promise<void>;
   pushCliError: (item: string, err: unknown) => void;
@@ -181,10 +196,13 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
   nixRunActive: false,
   allowUnfree: false,
   defaultInstallTarget: loadDefaultInstallTarget(),
+  flakeAttr: "",
+  availableHosts: [],
 
   errors: [],
   diffs: [],
   logs: [],
+  rawLogs: [],
   gitInfo: { status_porcelain: "", diff: "", dirty_count: 0 },
   generations: [],
   tools: null,
@@ -193,6 +211,8 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
   lastDryBuildText: "Not run",
   busy: false,
   buildProgress: null,
+  buildOp: null,
+  buildTerminal: null,
   sudoPromptAction: null,
 
   discoveredFlakes: [],
@@ -220,12 +240,25 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
   },
 
   init: async () => {
-    await api.subscribeLogs((line) => {
-      set((s) => ({ logs: [...s.logs, line] }));
-    });
+    await api.subscribeLogs(
+      (line) => set((s) => ({ logs: [...s.logs, line] })),
+      (raw) => set((s) => ({ rawLogs: [...s.rawLogs, raw] }))
+    );
     await api.subscribeBuildProgress(
       (p) => set({ buildProgress: p }),
-      () => set({ buildProgress: null, busy: false })
+      (p) =>
+        set((s) => ({
+          buildProgress: null,
+          busy: false,
+          buildTerminal: {
+            op: s.buildOp || "Dry-Build",
+            success: p.phase === "done",
+            done: p.done,
+            expected: p.expected,
+            phase: p.phase,
+            currentItem: p.current_item,
+          },
+        }))
     );
     const [mockMode, tools] = await Promise.all([
       api.getMockMode(),
@@ -273,6 +306,7 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
           try {
             const repoStatus = await api.openRepo(dir);
             set({ repoStatus });
+            get().refreshFlakeHosts(dir);
           } catch {
             // ignore
           }
@@ -584,6 +618,18 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
     }
     set({ defaultInstallTarget: target });
   },
+  setFlakeAttr: async (attr: string) => {
+    const saved = await api.setFlakeAttr(attr);
+    set({ flakeAttr: saved, dryBuildPassed: false });
+  },
+  refreshFlakeHosts: async (repoPath: string) => {
+    try {
+      const hosts = await api.listFlakeHosts(repoPath);
+      set({ availableHosts: hosts });
+    } catch {
+      set({ availableHosts: [] });
+    }
+  },
 
   runTemporary: async (flakeRef: string, args: string[] = [], allowUnfreeOverride?: boolean) => {
     const unfree = allowUnfreeOverride ?? get().allowUnfree;
@@ -716,15 +762,26 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
   },
 
   setSudoPromptAction: (action) => set({ sudoPromptAction: action }),
+  dismissBuildTerminal: () => set({ buildTerminal: null }),
 
   runDryBuild: async (sudoPassword?: string) => {
     if (!sudoPassword && get().repoStatus?.path === "/etc/nixos") {
       set({ sudoPromptAction: "dry_build" });
       return;
     }
-    set({ busy: true, bottomOpen: true, bottomTab: "log" });
+    set({
+      busy: true,
+      buildOp: "Dry-Build",
+      buildTerminal: null,
+      bottomOpen: true,
+      bottomTab: "log",
+    });
     try {
-      const res = await api.runDryBuild(get().modules, sudoPassword);
+      const res = await api.runDryBuild(
+        get().modules,
+        sudoPassword,
+        get().flakeAttr || undefined
+      );
       set((s) => ({
         busy: false,
         dryBuildPassed: res.success,
@@ -792,9 +849,19 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
       set({ sudoPromptAction: "switch" });
       return;
     }
-    set({ busy: true, bottomOpen: true, bottomTab: "log" });
+    set({
+      busy: true,
+      buildOp: "Switch",
+      buildTerminal: null,
+      bottomOpen: true,
+      bottomTab: "log",
+    });
     try {
-      const msg = await api.runSwitch(get().modules, sudoPassword);
+      const msg = await api.runSwitch(
+        get().modules,
+        sudoPassword,
+        get().flakeAttr || undefined
+      );
       set((s) => ({ busy: false, logs: [...s.logs, `[NixDock] ${msg}`] }));
     } catch (e) {
       set({ busy: false });

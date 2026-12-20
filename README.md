@@ -41,6 +41,13 @@ Avalaunch enforces a safe workflow before applying any system change:
 ### 5. Resizable Workspace
 Drag any divider between the sidebar, center table, code editor, or bottom output panel to customize your layout. Sizes are saved automatically and can be reset anytime via **View → Reset Layout**.
 
+### 6. Recent Improvements
+- **Browser URL Auto-Conversion in `Run from URI...`:** Paste regular repository links (`https://github.com/owner/repo`, GitLab, or Codeberg) and Avalaunch automatically converts them into valid Nix flake refs (`github:owner/repo`, etc.) with a live **`Flake ref:`** preview.
+- **Attribute-Aware `Check` (`#attr`):** Clicking **`Check`** on references with attributes (such as `nixpkgs#hello`) evaluates whether the target is a **Runnable App**, **DevShell**, or **Config** instead of failing on fragment parsing.
+- **FlakeHub Search, Local Caching & Pagination:** FlakeHub queries now filter by search term, cache results locally (`~/.cache/avalaunch/flakehub_search_cache.json`, 15-minute TTL with offline stale fallback), remove the 50-item cap, and provide **Prev / Next** pagination.
+- **Live Progress Bar & Clean Logs:** `Dry-Build` and `Switch` stream Nix `internal-json` progress into the docked progress bar and format clean single-line status entries in **Dry-Build / Run Log** (with a **Raw JSON** toggle when you want the raw stream).
+- **Modules List Layout:** Fixed horizontal clipping on the **Actions** column so **Disable** and other buttons remain visible.
+
 ---
 
 ## Wiring `generated-imports.nix` into Your Root `flake.nix`
