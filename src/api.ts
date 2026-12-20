@@ -216,6 +216,11 @@ export const api = {
     requireBackendOrMock();
     return "Indexed 0 options (mock)";
   },
+  async cancelActiveSearch(): Promise<void> {
+    if (isTauri()) {
+      await tauriInvoke("cancel_active_search").catch(() => {});
+    }
+  },
   async insertOptionSnippet(
     targetMode: "active_module" | "new_module",
     modulePath: string | null,

@@ -1,3 +1,7 @@
+use crate::cgroup::{
+    build_scoped_command, cancel_active_job, clear_active_job, register_active_job,
+    wait_bounded_output, ActiveJob, ResourceLimits,
+};
 use crate::errors::parse_nix_errors;
 use crate::generator;
 use crate::models::{CacheFreshness, NixError, NixModule, Scope, TemplateResult};
@@ -9,7 +13,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 use std::sync::{Mutex, OnceLock};
-use tokio::process::Command;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OptionEntry {
@@ -40,6 +43,11 @@ struct OptionsCacheStore {
 }
 
 static OPTIONS_MEMORY_CACHE: OnceLock<Mutex<OptionsCacheStore>> = OnceLock::new();
+static ACTIVE_EVAL: Mutex<Option<ActiveJob>> = Mutex::new(None);
+
+pub fn cancel_active_eval() {
+    cancel_active_job(&ACTIVE_EVAL);
+}
 
 pub fn cache_dir() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
@@ -420,52 +428,42 @@ let
 in { inherit nixos hm; }
 "#;
 
-    let fut = Command::new("nix")
-        .env_remove("LD_LIBRARY_PATH")
-        .env_remove("LIBRARY_PATH")
-        .args([
-            "--extra-experimental-features",
-            "nix-command flakes",
-            "eval",
-            "--json",
-            &format!("{}#nixosConfigurations.{}.options", target.trim_end_matches('#'), flake_attr.unwrap_or("nixos").trim()),
-            "--apply",
-            expr,
-        ])
-        .current_dir("/tmp")
-        .output();
-
-    // If target already contains #<host>, use <repo>#nixosConfigurations.<host>.options directly
     let eval_target = if let Some((base, host)) = target.split_once('#') {
         let h = if host.trim().is_empty() { "nixos" } else { host.trim() };
         format!("{}#nixosConfigurations.{}.options", base, h)
     } else {
         format!("{}#nixosConfigurations.nixos.options", target)
     };
-    drop(fut);
 
-    let out = tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        Command::new("nix")
-            .env_remove("LD_LIBRARY_PATH")
-            .env_remove("LIBRARY_PATH")
-            .args([
-                "--extra-experimental-features",
-                "nix-command flakes",
-                "eval",
-                "--json",
-                &eval_target,
-                "--apply",
-                expr,
-            ])
-            .current_dir("/tmp")
-            .output(),
-    )
-    .await
-    .map_err(|_| "Timed out evaluating flake options after 20s.".to_string())?
-    .map_err(|e| format!("Failed to run nix eval for options: {}", e))?;
+    cancel_active_eval();
+    let limits = ResourceLimits::eval();
+    let (mut cmd, unit) = build_scoped_command(
+        "nix",
+        &[
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "eval",
+            "--json",
+            &eval_target,
+            "--apply",
+            expr,
+        ],
+        &limits,
+    );
+    cmd.current_dir("/tmp")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
 
-    if !out.status.success() {
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn nix eval for options: {}", e))?;
+    let pid = child.id();
+    let cancelled = register_active_job(&ACTIVE_EVAL, unit.clone(), pid);
+    let out = wait_bounded_output(child, unit, &limits, cancelled).await;
+    clear_active_job(&ACTIVE_EVAL, pid);
+    let out = out?;
+
+    if !out.success {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if err.is_empty() {
             "nix eval for options failed".to_string()

@@ -1,4 +1,5 @@
 pub mod bisect;
+pub mod cgroup;
 pub mod errors;
 pub mod flakehub;
 pub mod generator;
@@ -592,6 +593,14 @@ async fn run_flake_check(app: AppHandle, state: State<'_, AppState>) -> Result<S
     }
 }
 
+static ACTIVE_RUN_JOB: std::sync::Mutex<Option<cgroup::ActiveJob>> = std::sync::Mutex::new(None);
+
+#[tauri::command]
+fn cancel_active_search() {
+    search::cancel_active_search();
+    options_index::cancel_active_eval();
+}
+
 #[tauri::command]
 async fn nix_run_temp(
     app: AppHandle,
@@ -618,54 +627,38 @@ async fn nix_run_temp(
         return Err("'nix' CLI is not available on PATH.".to_string());
     }
 
-    let mut cmd = if nixcli::which_exists("systemd-run") {
-        let mut c = tokio::process::Command::new("systemd-run");
-        c.args([
-            "--user",
-            "--scope",
-            "-p",
-            "MemoryMax=4G",
-            "-p",
-            "MemorySwapMax=0",
-            "--quiet",
-            "--",
-            "nix",
-        ]);
-        c
-    } else {
-        tokio::process::Command::new("nix")
-    };
-    cmd.env_remove("LD_LIBRARY_PATH")
-        .env_remove("LIBRARY_PATH")
-        .env_remove("NIX_LDFLAGS")
-        .env_remove("RUSTFLAGS")
-        .env_remove("GIO_MODULE_DIR");
-    cmd.arg("run");
+    let limits = cgroup::ResourceLimits::build_or_run("run");
+    let mut nix_args: Vec<String> = vec!["run".to_string()];
     if allow_unfree {
-        cmd.arg("--impure");
-        cmd.env("NIXPKGS_ALLOW_UNFREE", "1");
+        nix_args.push("--impure".to_string());
     }
-    cmd.arg(&trimmed);
+    nix_args.push(trimmed.clone());
     if !args.is_empty() {
-        cmd.arg("--");
+        nix_args.push("--".to_string());
         for a in &args {
             if !a.is_empty() {
-                cmd.arg(a);
+                nix_args.push(a.clone());
             }
         }
+    }
+    let nix_arg_refs: Vec<&str> = nix_args.iter().map(|s| s.as_str()).collect();
+    let (mut cmd, scope_unit) = cgroup::build_scoped_command("nix", &nix_arg_refs, &limits);
+    if allow_unfree {
+        cmd.env("NIXPKGS_ALLOW_UNFREE", "1");
     }
 
     let _ = app.emit(
         "log-line",
         format!(
-            "[nix run] Running: nix run {}{} {}",
-            if allow_unfree { "--impure " } else { "" },
-            trimmed,
-            if args.is_empty() {
-                "".to_string()
-            } else {
-                format!("-- {}", args.join(" "))
-            }
+            "[nix run] Running{} (MemoryHigh={}, MemoryMax={}, CPUQuota={}): nix {}",
+            scope_unit
+                .as_ref()
+                .map(|u| format!(" in cgroup {}", u))
+                .unwrap_or_default(),
+            limits.memory_high,
+            limits.memory_max,
+            limits.cpu_quota,
+            nix_args.join(" ")
         ),
     );
 
@@ -677,8 +670,10 @@ async fn nix_run_temp(
         .spawn()
         .map_err(|e| format!("Failed to spawn nix run: {}", e))?;
 
-    if let Some(pid) = child.id() {
-        *state.running_pid.lock().unwrap() = Some(pid);
+    let pid = child.id();
+    let cancelled = cgroup::register_active_job(&ACTIVE_RUN_JOB, scope_unit.clone(), pid);
+    if let Some(p) = pid {
+        *state.running_pid.lock().unwrap() = Some(p);
     }
 
     let mut err_buf = String::new();
@@ -709,10 +704,32 @@ async fn nix_run_temp(
         .map_err(|e| format!("Failed waiting for nix run: {}", e))?;
 
     *state.running_pid.lock().unwrap() = None;
+    cgroup::clear_active_job(&ACTIVE_RUN_JOB, pid);
+
+    #[cfg(unix)]
+    let sigkill = {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal() == Some(9) || status.code() == Some(137)
+    };
+    #[cfg(not(unix))]
+    let sigkill = status.code() == Some(137);
+
+    if cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+        let msg = "[nix run] Cancelled by user (cgroup scope stopped).";
+        let _ = app.emit("log-line", msg);
+        return Err(msg.to_string());
+    }
 
     if status.success() {
         let _ = app.emit("log-line", "[nix run] Process exited cleanly (0).");
         Ok(format!("nix run {} finished", trimmed))
+    } else if sigkill {
+        let msg = format!(
+            "[nix run] Subprocess killed by SIGKILL / MemoryMax={} cgroup limit (exit 137) — desktop protected from OOM.",
+            limits.memory_max
+        );
+        let _ = app.emit("log-line", msg.clone());
+        Err(msg)
     } else {
         let raw_msg = err_buf
             .lines()
@@ -733,15 +750,16 @@ async fn nix_run_temp(
 
 #[tauri::command]
 fn stop_nix_run(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    cgroup::cancel_active_job(&ACTIVE_RUN_JOB);
+    nixcli::cancel_active_build();
     let pid_opt = state.running_pid.lock().unwrap().take();
     if let Some(pid) = pid_opt {
-        let _ = std::process::Command::new("kill")
-            .args(["-TERM", &pid.to_string()])
-            .status();
-        let _ = app.emit("log-line", format!("[nix run] Sent SIGTERM to process {}", pid));
+        cgroup::stop_scope_and_pid(None, Some(pid));
+        let _ = app.emit("log-line", format!("[nix] Stopped active cgroup scope & process {}", pid));
         Ok(())
     } else {
-        Err("No active nix run process.".to_string())
+        let _ = app.emit("log-line", "[nix] Stopped active cgroup scope.");
+        Ok(())
     }
 }
 
@@ -1067,6 +1085,7 @@ pub fn run() {
             set_flake_attr,
             list_flake_hosts,
             unified_search,
+            cancel_active_search,
             refresh_options_index,
             insert_option_snippet,
         ])

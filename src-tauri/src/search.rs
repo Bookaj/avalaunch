@@ -1,3 +1,7 @@
+use crate::cgroup::{
+    build_scoped_command, cancel_active_job, clear_active_job, register_active_job,
+    wait_bounded_output, ActiveJob, ResourceLimits,
+};
 use crate::flakehub;
 use crate::generator;
 use crate::launcher;
@@ -13,7 +17,6 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use tokio::process::Command;
 
 const PKG_CACHE_TTL_SECS: i64 = 1800; // 30 minutes
 
@@ -68,14 +71,10 @@ pub struct PersistentPkgRecord {
 }
 
 static PKG_MEMORY_CACHE: OnceLock<Mutex<HashMap<String, PersistentPkgRecord>>> = OnceLock::new();
-static ACTIVE_SEARCH_PID: Mutex<Option<u32>> = Mutex::new(None);
+static ACTIVE_SEARCH: Mutex<Option<ActiveJob>> = Mutex::new(None);
 
-fn kill_active_search() {
-    if let Some(pid) = ACTIVE_SEARCH_PID.lock().unwrap().take() {
-        let _ = std::process::Command::new("kill")
-            .args(["-KILL", &pid.to_string()])
-            .status();
-    }
+pub fn cancel_active_search() {
+    cancel_active_job(&ACTIVE_SEARCH);
 }
 
 fn pkg_cache_file() -> PathBuf {
@@ -243,52 +242,37 @@ pub async fn search_nixpkgs_ranked(
     let now_epoch = chrono::Utc::now().timestamp();
     let now_rfc = chrono::Utc::now().to_rfc3339();
 
-    kill_active_search();
+    cancel_active_search();
 
-    let mut cmd = Command::new("nix");
-    cmd.env_remove("LD_LIBRARY_PATH")
-        .env_remove("LIBRARY_PATH")
-        .args([
-            "--extra-experimental-features",
-            "nix-command flakes",
-            "search",
-            &nixpkgs_ref,
-        ]);
+    let limits = ResourceLimits::search();
+    let mut nix_args: Vec<&str> = vec![
+        "--extra-experimental-features",
+        "nix-command flakes",
+        "search",
+        &nixpkgs_ref,
+    ];
     for tok in &nq.tokens {
-        cmd.arg(tok);
+        nix_args.push(tok.as_str());
     }
-    cmd.arg("--json")
-        .current_dir("/tmp")
+    nix_args.push("--json");
+
+    let (mut cmd, unit) = build_scoped_command("nix", &nix_args, &limits);
+    cmd.current_dir("/tmp")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
 
-    let child = cmd.spawn();
-    let output = match child {
+    let bounded_res = match cmd.spawn() {
         Ok(c) => {
-            if let Some(pid) = c.id() {
-                *ACTIVE_SEARCH_PID.lock().unwrap() = Some(pid);
-            }
-            let res = tokio::time::timeout(
-                std::time::Duration::from_secs(12),
-                c.wait_with_output(),
-            )
-            .await;
-            *ACTIVE_SEARCH_PID.lock().unwrap() = None;
-            match res {
-                Ok(inner) => inner,
-                Err(_) => {
-                    kill_active_search();
-                    Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "nix search timed out after 12s",
-                    ))
-                }
-            }
+            let pid = c.id();
+            let cancelled = register_active_job(&ACTIVE_SEARCH, unit.clone(), pid);
+            let res = wait_bounded_output(c, unit, &limits, cancelled).await;
+            clear_active_job(&ACTIVE_SEARCH, pid);
+            res
         }
-        Err(e) => Err(e),
+        Err(e) => Err(format!("Failed to spawn nix search: {}", e)),
     };
-    match output {
-        Ok(out) if out.status.success() => {
+    match bounded_res {
+        Ok(out) if out.success => {
             let stdout_str = String::from_utf8_lossy(&out.stdout);
             let json: serde_json::Value = serde_json::from_str(&stdout_str).map_err(|e| {
                 let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -393,12 +377,16 @@ pub async fn search_nixpkgs_ranked(
                 return Ok((results, cached));
             }
             Err(if err.is_empty() {
-                format!("nix search exited with status {}", out.status)
+                format!("nix search exited with status {:?}", out.exit_code)
             } else {
                 format!("nix search failed: {}", err)
             })
         }
         Err(e) => {
+            // If explicitly cancelled by a newer query or killed by OOM/timeout, surface the error cleanly
+            if e.contains("cancelled") || e.contains("MemoryMax") || e.contains("timed out") || e.contains("safety cap") {
+                return Err(e);
+            }
             let cached = query_pkg_cache_with_status(&nq, &lock_hash, now_epoch);
             if !cached.is_empty() {
                 let results = cached
@@ -412,7 +400,7 @@ pub async fn search_nixpkgs_ranked(
                     .collect();
                 return Ok((results, cached));
             }
-            Err(format!("Failed to run nix search: {}", e))
+            Err(e)
         }
     }
 }

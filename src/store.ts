@@ -409,7 +409,14 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
   },
 
   toggleBottomPanel: () => set((s) => ({ bottomOpen: !s.bottomOpen })),
-  setCenterTab: (tab) => set({ centerTab: tab }),
+  setCenterTab: (tab) => {
+    if (get().centerTab === "search" && tab !== "search" && get().searching) {
+      api.cancelActiveSearch();
+      set({ centerTab: tab, searching: false });
+    } else {
+      set({ centerTab: tab });
+    }
+  },
   setBottomTab: (tab) => set({ bottomTab: tab, bottomOpen: true }),
 
   rescan: async () => {
@@ -525,7 +532,14 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
     }
   },
 
-  setSearchQuery: (q: string) => set({ searchQuery: q, searchPage: 1 }),
+  setSearchQuery: (q: string) => {
+    if (!q.trim()) {
+      api.cancelActiveSearch();
+      set({ searchQuery: q, searchPage: 1, searching: false });
+    } else {
+      set({ searchQuery: q, searchPage: 1 });
+    }
+  },
   setSearchScope: (scope: SearchScope) => set({ searchScope: scope, searchPage: 1 }),
   setSearchPage: (page: number) => set({ searchPage: Math.max(1, page) }),
 
@@ -533,6 +547,7 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
     const q = qArg !== undefined ? qArg : get().searchQuery;
     set({ searchQuery: q, searching: true, searchPage: 1 });
     if (!q.trim()) {
+      api.cancelActiveSearch();
       set({
         unifiedResults: [],
         searchResults: [],
@@ -554,16 +569,44 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
           version: i.version || "",
           description: i.description,
         }));
-      set({
+      const guardWarnings = res.warnings.filter(
+        (w) =>
+          w.includes("MemoryMax") ||
+          w.includes("timed out") ||
+          w.includes("safety cap") ||
+          w.includes("cancelled")
+      );
+      set((s) => ({
         unifiedResults: res.items,
         searchResults: pkgResults,
         scopeCounts: res.counts,
         optionsSource: res.options_source,
         searching: false,
-      });
+        logs:
+          res.warnings.length > 0
+            ? [...s.logs, ...res.warnings.map((w) => `[Search] ${w}`)]
+            : s.logs,
+        errors:
+          guardWarnings.length > 0
+            ? [
+                ...s.errors,
+                ...guardWarnings.map((w) => ({
+                  item: "nix search",
+                  file: "flake.nix",
+                  phase: "Resource Guard",
+                  message: w,
+                  line: 1,
+                })),
+              ]
+            : s.errors,
+        bottomOpen: guardWarnings.length > 0 ? true : s.bottomOpen,
+      }));
     } catch (e) {
       set({ searching: false });
-      get().pushCliError("unified_search", e);
+      const msg = String(e);
+      if (!msg.includes("superseded")) {
+        get().pushCliError("unified_search", e);
+      }
     }
   },
 

@@ -133,7 +133,18 @@ export const BottomPanel: React.FC<{ height?: number }> = ({ height = 192 }) => 
                       <td className="py-1 px-2 font-mono font-medium text-red-600 dark:text-red-400">
                         {err.item}
                       </td>
-                      <td className="py-1 px-2">{err.phase}</td>
+                      <td className="py-1 px-2">
+                        {err.phase === "Resource Guard" ||
+                        err.message.includes("MemoryMax") ||
+                        err.message.includes("timed out") ||
+                        err.message.includes("safety cap") ? (
+                          <span className="px-1.5 py-0.5 rounded-[4px] bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 text-[10px] font-medium">
+                            {err.phase}
+                          </span>
+                        ) : (
+                          err.phase
+                        )}
+                      </td>
                       <td className="py-1 px-2">{err.message}</td>
                       <td className="py-1 px-2 font-mono">{err.line}</td>
                       <td className="py-1 px-2 text-right">

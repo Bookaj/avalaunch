@@ -1,3 +1,7 @@
+use crate::cgroup::{
+    build_scoped_command, cancel_active_job, clear_active_job, register_active_job, ActiveJob,
+    ResourceLimits,
+};
 use crate::errors::parse_nix_errors;
 use crate::generator::{compute_modules_hash, expand_tilde, write_generated_imports};
 use crate::models::{
@@ -202,6 +206,12 @@ pub async fn parse_check(file_path: &str) -> Result<Vec<NixError>, String> {
     }
 }
 
+static ACTIVE_BUILD_JOB: std::sync::Mutex<Option<ActiveJob>> = std::sync::Mutex::new(None);
+
+pub fn cancel_active_build() {
+    cancel_active_job(&ACTIVE_BUILD_JOB);
+}
+
 pub async fn run_dry_build(
     app: &AppHandle,
     state: &AppState,
@@ -251,7 +261,8 @@ pub async fn run_dry_build(
         });
     }
 
-    let mut cmd = if sudo_password.is_some() {
+    let build_limits = ResourceLimits::build_or_run("dry-build");
+    let (mut cmd, scope_unit) = if sudo_password.is_some() {
         let mut c = Command::new("sudo");
         c.args([
             "-S",
@@ -264,7 +275,7 @@ pub async fn run_dry_build(
             "--flake",
             &flake_target,
         ]);
-        c
+        (c, None)
     } else if !is_writable && which_exists("pkexec") {
         let mut c = Command::new("pkexec");
         c.env("SHELL", "/bin/sh");
@@ -276,18 +287,30 @@ pub async fn run_dry_build(
             "--flake",
             &flake_target,
         ]);
-        c
+        (c, None)
     } else {
-        let mut c = Command::new("nixos-rebuild");
-        c.args([
-            "dry-build",
-            "--log-format",
-            "internal-json",
-            "--flake",
-            &flake_target,
-        ]);
-        c
+        build_scoped_command(
+            "nixos-rebuild",
+            &[
+                "dry-build",
+                "--log-format",
+                "internal-json",
+                "--flake",
+                &flake_target,
+            ],
+            &build_limits,
+        )
     };
+
+    if let Some(ref u) = scope_unit {
+        let _ = app.emit(
+            "log-line",
+            format!(
+                "[NixDock] Dry-build isolated in cgroup {} (MemoryHigh={}, MemoryMax={}, CPUQuota={})",
+                u, build_limits.memory_high, build_limits.memory_max, build_limits.cpu_quota
+            ),
+        );
+    }
 
     cmd.current_dir(&expanded_str)
         .stdin(if sudo_password.is_some() {
@@ -302,8 +325,10 @@ pub async fn run_dry_build(
         .spawn()
         .map_err(|e| format!("Failed to start dry-build: {}", e))?;
 
-    if let Some(pid) = child.id() {
-        *state.running_pid.lock().unwrap() = Some(pid);
+    let pid = child.id();
+    let cancelled = register_active_job(&ACTIVE_BUILD_JOB, scope_unit, pid);
+    if let Some(p) = pid {
+        *state.running_pid.lock().unwrap() = Some(p);
     }
 
     if let Some(pw) = sudo_password {
@@ -355,7 +380,35 @@ pub async fn run_dry_build(
         .map_err(|e| format!("Failed waiting for dry-build: {}", e))?;
 
     *state.running_pid.lock().unwrap() = None;
-    let success = status.success();
+    clear_active_job(&ACTIVE_BUILD_JOB, pid);
+
+    #[cfg(unix)]
+    let sigkill = {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal() == Some(9) || status.code() == Some(137)
+    };
+    #[cfg(not(unix))]
+    let sigkill = status.code() == Some(137);
+
+    let was_cancelled = cancelled.load(std::sync::atomic::Ordering::SeqCst);
+    let success = status.success() && !was_cancelled;
+    let status_item = if success {
+        "Dry-build passed".to_string()
+    } else if was_cancelled {
+        "Dry-build cancelled (cgroup scope stopped)".to_string()
+    } else if sigkill {
+        format!(
+            "Dry-build killed by MemoryMax={} cgroup limit (exit 137)",
+            build_limits.memory_max
+        )
+    } else {
+        "Dry-build failed".to_string()
+    };
+
+    if was_cancelled || sigkill {
+        let _ = app.emit("log-line", format!("[NixDock] {}", status_item));
+    }
+
     let _ = app.emit(
         "build-finished",
         BuildProgressPayload {
@@ -363,15 +416,19 @@ pub async fn run_dry_build(
             done: parser.done,
             expected: parser.expected,
             running: 0,
-            current_item: if success {
-                "Dry-build passed".to_string()
-            } else {
-                "Dry-build failed".to_string()
-            },
+            current_item: status_item.clone(),
         },
     );
     let errors = if success {
         Vec::new()
+    } else if was_cancelled || sigkill {
+        vec![NixError {
+            item: "nixos-rebuild".to_string(),
+            file: "flake.nix".to_string(),
+            phase: "Build".to_string(),
+            message: status_item.clone(),
+            line: 1,
+        }]
     } else {
         let mut parsed = parse_nix_errors(&full_log, "Eval");
         if parsed.is_empty() {
