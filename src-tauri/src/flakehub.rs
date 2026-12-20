@@ -296,3 +296,98 @@ pub fn apply_flake_input(repo_path: &str, updated_content: &str) -> Result<(), S
         .map_err(|e| format!("Failed to update flake.nix: {}", e))?;
     Ok(())
 }
+
+pub async fn inspect_flake_capabilities(
+    flake_ref: &str,
+) -> Result<crate::models::FlakeCapability, String> {
+    let trimmed = flake_ref.trim();
+    if trimmed.is_empty() {
+        return Err("Flake reference cannot be empty.".to_string());
+    }
+
+    let out = Command::new("nix")
+        .args([
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "flake",
+            "show",
+            "--json",
+            trimmed,
+        ])
+        .current_dir("/tmp")
+        .output()
+        .await
+        .map_err(|e| format!("Failed to run nix flake show: {}", e))?;
+
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            "nix flake show failed".to_string()
+        } else {
+            err
+        });
+    }
+
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("Failed to parse nix flake show JSON: {}", e))?;
+
+    let has_default_in = |key: &str| -> bool {
+        json.get(key)
+            .and_then(|v| v.as_object())
+            .map(|sys_map| {
+                sys_map.values().any(|attrs| {
+                    attrs
+                        .as_object()
+                        .map(|m| m.contains_key("default"))
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false)
+    };
+
+    let runnable = has_default_in("apps") || has_default_in("packages");
+    let has_devshell = has_default_in("devShells");
+    let has_nixos_module = json
+        .get("nixosModules")
+        .and_then(|v| v.as_object())
+        .map(|m| !m.is_empty())
+        .unwrap_or(false);
+    let has_hm_module = json
+        .get("homeManagerModules")
+        .and_then(|v| v.as_object())
+        .map(|m| !m.is_empty())
+        .unwrap_or(false);
+    let has_config = json
+        .get("nixosConfigurations")
+        .and_then(|v| v.as_object())
+        .map(|m| !m.is_empty())
+        .unwrap_or(false)
+        || json
+            .get("homeConfigurations")
+            .and_then(|v| v.as_object())
+            .map(|m| !m.is_empty())
+            .unwrap_or(false);
+
+    let is_config_only = !runnable && has_config;
+    let label = if runnable {
+        "Runnable App".to_string()
+    } else if has_devshell {
+        "DevShell".to_string()
+    } else if has_nixos_module || has_hm_module {
+        "NixOS/HM Module".to_string()
+    } else if is_config_only {
+        "Config — Not directly runnable".to_string()
+    } else {
+        "Not directly runnable".to_string()
+    };
+
+    Ok(crate::models::FlakeCapability {
+        flake_ref: trimmed.to_string(),
+        runnable,
+        has_devshell,
+        has_nixos_module,
+        has_hm_module,
+        is_config_only,
+        label,
+    })
+}

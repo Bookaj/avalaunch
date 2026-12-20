@@ -97,6 +97,15 @@ pub fn mock_scan_modules(state: &AppState) -> Vec<NixModule> {
                 },
                 size_bytes: content.len() as u64,
                 modified_at: "2026-12-19 18:00:00".to_string(),
+                kind: if scope == crate::models::Scope::Home {
+                    "home".to_string()
+                } else {
+                    "system".to_string()
+                },
+                has_flake_lock: true,
+                has_git: true,
+                is_flake: rel_path.ends_with("flake.nix"),
+                writable: true,
             }
         })
         .collect();

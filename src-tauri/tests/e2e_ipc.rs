@@ -1,0 +1,75 @@
+use nixdock_lib::{flakehub, generator, nixcli, scanner};
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+
+#[test]
+fn e2e_auto_scan_and_classification() {
+    let cancel = AtomicBool::new(false);
+    let modules = scanner::auto_scan_default_roots(vec![], &cancel);
+    assert!(
+        !modules.is_empty(),
+        "Expected auto_scan_default_roots to discover at least one .nix file"
+    );
+
+    // Verify /etc/nixos read-only handling if present
+    if let Some(etc_mod) = modules.iter().find(|m| m.path.starts_with("/etc/nixos/")) {
+        let content = std::fs::read_to_string(&etc_mod.path).expect("Should read /etc/nixos file");
+        assert!(!content.is_empty());
+        // On non-root, /etc/nixos is read-only
+        assert_eq!(etc_mod.kind, "system");
+    }
+
+    // Verify at least one project flake.nix is discovered
+    let has_flake = modules.iter().any(|m| m.is_flake);
+    assert!(has_flake, "Expected at least one flake.nix to be discovered");
+}
+
+#[tokio::test]
+async fn e2e_search_packages_real_nix_cli() {
+    let res = nixcli::search_nixpkgs("hello").await;
+    let items = res.expect("nix search nixpkgs hello --json should succeed");
+    assert!(
+        !items.is_empty(),
+        "Expected nix search nixpkgs hello to return real packages"
+    );
+    assert!(items.iter().any(|i| !i.pname.is_empty()));
+}
+
+#[tokio::test]
+async fn e2e_flakehub_catalog_query() {
+    // Either succeeds with real results or returns a real network/API error (never panics)
+    match flakehub::search_flakehub("nix").await {
+        Ok(items) => {
+            println!("FlakeHub returned {} item(s)", items.len());
+        }
+        Err(err) => {
+            println!("FlakeHub returned real error (offline/rate-limit): {}", err);
+        }
+    }
+}
+
+#[test]
+fn e2e_generated_imports_valid_nix_syntax() {
+    let cancel = AtomicBool::new(false);
+    let modules = scanner::auto_scan_default_roots(vec![], &cancel);
+    let repo = env!("CARGO_MANIFEST_DIR")
+        .strip_suffix("/src-tauri")
+        .unwrap_or(env!("CARGO_MANIFEST_DIR"));
+
+    let content = generator::build_generated_imports_content_for_repo(repo, &modules);
+    assert!(!content.contains("./~"), "Invalid ./~ path in generated-imports.nix");
+    assert!(!content.contains(".//"), "Invalid .// path in generated-imports.nix");
+
+    let tmp = Path::new("/tmp/avalaunch_e2e_generated_imports.nix");
+    std::fs::write(tmp, &content).unwrap();
+    let out = std::process::Command::new("nix-instantiate")
+        .args(["--parse", tmp.to_str().unwrap()])
+        .output()
+        .expect("nix-instantiate should run");
+    let _ = std::fs::remove_file(tmp);
+    assert!(
+        out.status.success(),
+        "nix-instantiate --parse failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

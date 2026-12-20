@@ -1,7 +1,10 @@
 import type {
   BisectResult,
   DetectedTools,
+  DiscoverFlakesResult,
   DryBuildResult,
+  FlakeCapability,
+  InstallModuleResult,
   FlakeHubResult,
   FlakeInputPreview,
   Generation,
@@ -49,6 +52,11 @@ function initBrowserMockIfEmpty() {
     error_message: null,
     size_bytes: sample.length,
     modified_at: "2026-12-19 18:00:00",
+    kind: "home",
+    has_flake_lock: true,
+    has_git: true,
+    is_flake: false,
+    writable: true,
   });
 }
 
@@ -166,6 +174,11 @@ export const api = {
       error_message: null,
       size_bytes: body.length,
       modified_at: "2026-12-19 18:00:00",
+      kind: scope === "home" ? "home" : "system",
+      has_flake_lock: true,
+      has_git: true,
+      is_flake: false,
+      writable: true,
     };
     browserMockModules.push(mod);
     return mod;
@@ -290,6 +303,69 @@ export const api = {
   },
   async stopNixRun(): Promise<void> {
     if (isTauri()) return tauriInvoke("stop_nix_run");
+  },
+  async discoverFlakes(
+    roots: string[],
+    maxDepth?: number,
+    excludeDirs?: string[]
+  ): Promise<DiscoverFlakesResult> {
+    if (isTauri()) {
+      return tauriInvoke("discover_flakes", {
+        roots,
+        maxDepth,
+        excludeDirs,
+      });
+    }
+    requireBackendOrMock();
+    return { flakes: [], errors: [], cancelled: false };
+  },
+  async cancelDiscoverFlakes(): Promise<void> {
+    if (isTauri()) return tauriInvoke("cancel_discover_flakes");
+  },
+  async autoScanNix(extraRoots?: string[]): Promise<NixModule[]> {
+    if (isTauri()) return tauriInvoke("auto_scan_nix", { extraRoots });
+    requireBackendOrMock();
+    initBrowserMockIfEmpty();
+    return [...browserMockModules];
+  },
+  async updateFlakeLock(dirPath: string): Promise<string> {
+    if (isTauri()) return tauriInvoke("update_flake_lock", { dirPath });
+    requireBackendOrMock();
+    return "Mock flake.lock updated";
+  },
+  async openDevShell(dirPath: string): Promise<void> {
+    if (isTauri()) return tauriInvoke("open_devshell", { dirPath });
+    requireBackendOrMock();
+  },
+  async inspectFlakeCapabilities(flakeRef: string): Promise<FlakeCapability> {
+    if (isTauri()) {
+      return tauriInvoke("inspect_flake_capabilities", { flakeRef });
+    }
+    requireBackendOrMock();
+    return {
+      flake_ref: flakeRef,
+      runnable: true,
+      has_devshell: false,
+      has_nixos_module: false,
+      has_hm_module: false,
+      is_config_only: false,
+      label: "Runnable App",
+    };
+  },
+  async stageInstallModule(
+    targetDir: string,
+    modulePath: string,
+    scope: Scope
+  ): Promise<InstallModuleResult> {
+    if (isTauri()) {
+      return tauriInvoke("stage_install_module", {
+        targetDir,
+        modulePath,
+        scope,
+      });
+    }
+    requireBackendOrMock();
+    throw new Error("Requires Tauri backend");
   },
   async subscribeLogs(cb: (line: string) => void): Promise<() => void> {
     if (!isTauri()) return () => {};

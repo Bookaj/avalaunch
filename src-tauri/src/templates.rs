@@ -108,6 +108,13 @@ pub async fn create_from_template(
         _ => Scope::System,
     };
 
+    let is_flake = rel_path.ends_with("flake.nix");
+    let kind = match req.kind {
+        TemplateKind::HomeModule => "home".to_string(),
+        TemplateKind::SystemModule => "system".to_string(),
+        TemplateKind::DevShell | TemplateKind::StandaloneFlake => "project".to_string(),
+    };
+
     let module = NixModule {
         id: rel_path.clone(),
         path: full.to_string_lossy().to_string(),
@@ -131,6 +138,11 @@ pub async fn create_from_template(
         error_message: syntax_errors.first().map(|e| e.message.clone()),
         size_bytes,
         modified_at,
+        kind,
+        has_flake_lock: false,
+        has_git: false,
+        is_flake,
+        writable: true,
     };
 
     Ok(TemplateResult {

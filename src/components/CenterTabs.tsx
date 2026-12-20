@@ -7,7 +7,10 @@ import {
   Plus,
   FolderOpen,
 } from "lucide-react";
-import { useNixDockStore } from "../store";
+import { resolveInstallTarget, useNixDockStore } from "../store";
+import { api } from "../api";
+import type { FlakeCapability, Scope } from "../types";
+import { InstallModuleModal } from "./InstallModuleModal";
 
 type SortKey = "rel_path" | "scope" | "category" | "status" | "size_bytes" | "modified_at";
 
@@ -35,11 +38,23 @@ export const CenterTabs: React.FC = () => {
     inspectFlakeHub,
     previewAddFlakeHubInput,
     runTemporary,
+    discoveredFlakes,
+    discoveringFlakes,
+    discoverFlakes,
+    cancelDiscoverFlakes,
+    selectDiscoveredFlake,
+    defaultInstallTarget,
     diffs,
     goToErrorLine,
   } = useNixDockStore();
 
   const [followsNixpkgs, setFollowsNixpkgs] = useState(true);
+  const [capCache, setCapCache] = useState<Record<string, FlakeCapability>>({});
+  const [installTarget, setInstallTarget] = useState<{
+    path: string;
+    scope: Scope;
+    isRemote: boolean;
+  } | null>(null);
 
   const [sortKey, setSortKey] = useState<SortKey>("rel_path");
   const [sortAsc, setSortAsc] = useState(true);
@@ -77,6 +92,12 @@ export const CenterTabs: React.FC = () => {
           className={tabClass(centerTab === "modules")}
         >
           Modules List ({modules.length})
+        </button>
+        <button
+          onClick={() => setCenterTab("discovered")}
+          className={tabClass(centerTab === "discovered")}
+        >
+          Discovered Flakes ({discoveredFlakes.length})
         </button>
         <button
           onClick={() => setCenterTab("search")}
@@ -232,8 +253,35 @@ export const CenterTabs: React.FC = () => {
                         onClick={() => selectModule(m.id)}
                         className="px-1.5 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-200 dark:hover:bg-neutral-700 text-[11px]"
                       >
-                        Edit
+                        {m.writable ? "Edit" : "View Source"}
                       </button>
+                      {!m.is_flake && (
+                        <button
+                          onClick={() =>
+                            setInstallTarget({
+                              path: m.path,
+                              scope: resolveInstallTarget({
+                                kind: m.kind,
+                                defaultTarget: defaultInstallTarget,
+                              }),
+                              isRemote: false,
+                            })
+                          }
+                          className="px-1.5 py-0.5 rounded-[4px] bg-[#0067c0]/10 text-[#0067c0] dark:text-blue-300 hover:bg-[#0067c0]/20 text-[11px]"
+                        >
+                          Install
+                        </button>
+                      )}
+                      {m.kind === "project" && (
+                        <button
+                          onClick={() =>
+                            api.openDevShell(m.path.replace(/\/[^/]+$/, ""))
+                          }
+                          className="px-1.5 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-200 dark:hover:bg-neutral-700 text-[11px]"
+                        >
+                          Open DevShell
+                        </button>
+                      )}
                       <button
                         onClick={() => toggleModuleEnabled(m.id)}
                         className="px-1.5 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-200 dark:hover:bg-neutral-700 text-[11px]"
@@ -256,6 +304,103 @@ export const CenterTabs: React.FC = () => {
               })}
             </tbody>
           </table>
+        )}
+
+        {centerTab === "discovered" && (
+          <div className="p-2 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs text-gray-600 dark:text-neutral-400">
+                {discoveringFlakes
+                  ? "Scanning directories for flake.nix..."
+                  : `Found ${discoveredFlakes.length} flake.nix repository(s)`}
+              </div>
+              <div className="flex items-center gap-1.5">
+                {discoveringFlakes ? (
+                  <button
+                    onClick={cancelDiscoverFlakes}
+                    className="h-7 px-3 rounded-[4px] bg-red-600 hover:bg-red-700 text-white text-xs font-medium"
+                  >
+                    Cancel Scan
+                  </button>
+                ) : (
+                  <button
+                    onClick={() =>
+                      discoverFlakes(
+                        repoStatus ? [repoStatus.path] : ["~"],
+                        4
+                      )
+                    }
+                    className="h-7 px-3 rounded-[4px] bg-[#0067c0] hover:bg-[#005a9e] text-white text-xs font-medium"
+                  >
+                    Scan for Flakes
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {discoveredFlakes.length === 0 ? (
+              <div className="p-6 text-center text-gray-500 text-xs">
+                {discoveringFlakes
+                  ? "Walking directories..."
+                  : "No flake.nix files discovered yet. Click 'Scan for Flakes' or open a directory."}
+              </div>
+            ) : (
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="border-b border-gray-300 dark:border-neutral-700 text-[11px] text-gray-500">
+                  <tr>
+                    <th className="py-1.5 px-2">Name</th>
+                    <th className="py-1.5 px-2">Directory</th>
+                    <th className="py-1.5 px-2">flake.lock</th>
+                    <th className="py-1.5 px-2">Git</th>
+                    <th className="py-1.5 px-2">Modified</th>
+                    <th className="py-1.5 px-2 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {discoveredFlakes.map((f) => (
+                    <tr
+                      key={f.flake_path}
+                      onClick={() => selectDiscoveredFlake(f)}
+                      className="border-b border-gray-200 dark:border-neutral-800 hover:bg-[#eff6fc] dark:hover:bg-[#1a3a5c]/40 cursor-pointer"
+                    >
+                      <td className="py-1.5 px-2 font-mono font-medium">
+                        {f.name}
+                      </td>
+                      <td className="py-1.5 px-2 font-mono text-gray-600 dark:text-neutral-400 truncate max-w-[260px]">
+                        {f.dir_path}
+                      </td>
+                      <td className="py-1.5 px-2">
+                        {f.has_lock ? (
+                          <span className="px-1.5 py-0.5 rounded-[4px] bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300 text-[11px]">
+                            Yes
+                          </span>
+                        ) : (
+                          <span className="text-gray-400 text-[11px]">No</span>
+                        )}
+                      </td>
+                      <td className="py-1.5 px-2">
+                        {f.has_git ? "Yes" : "No"}
+                      </td>
+                      <td className="py-1.5 px-2 font-mono text-[11px] text-gray-500">
+                        {f.modified_at}
+                      </td>
+                      <td className="py-1.5 px-2 text-right">
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            selectDiscoveredFlake(f);
+                          }}
+                          className="px-2 py-0.5 rounded-[4px] bg-[#0067c0] hover:bg-[#005a9e] text-white text-[11px]"
+                        >
+                          Open
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
         )}
 
         {centerTab === "search" && (
@@ -384,9 +529,40 @@ export const CenterTabs: React.FC = () => {
                         {fh.description}
                       </td>
                       <td className="py-1.5 px-2 text-right space-x-1 whitespace-nowrap">
+                        {capCache[fh.url] ? (
+                          <span
+                            className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-medium ${
+                              capCache[fh.url].runnable
+                                ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+                                : "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300"
+                            }`}
+                          >
+                            {capCache[fh.url].label}
+                          </span>
+                        ) : (
+                          <button
+                            onClick={async () => {
+                              try {
+                                const cap = await api.inspectFlakeCapabilities(fh.url);
+                                setCapCache((prev) => ({ ...prev, [fh.url]: cap }));
+                              } catch {
+                                // ignore
+                              }
+                            }}
+                            className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700 text-[11px]"
+                          >
+                            Check
+                          </button>
+                        )}
                         <button
+                          disabled={capCache[fh.url] ? !capCache[fh.url].runnable : false}
+                          title={
+                            capCache[fh.url] && !capCache[fh.url].runnable
+                              ? capCache[fh.url].label
+                              : "Run temporary"
+                          }
                           onClick={() => runTemporary(fh.url)}
-                          className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700 text-[11px]"
+                          className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700 text-[11px] disabled:opacity-40 disabled:cursor-not-allowed"
                         >
                           Run (Temporary)
                         </button>
@@ -396,6 +572,14 @@ export const CenterTabs: React.FC = () => {
                         >
                           Inspect
                         </button>
+                        {capCache[fh.url]?.has_devshell && (
+                          <button
+                            onClick={() => api.openDevShell(fh.url)}
+                            className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700 text-[11px]"
+                          >
+                            Open DevShell
+                          </button>
+                        )}
                         <button
                           onClick={() =>
                             previewAddFlakeHubInput(
@@ -455,6 +639,12 @@ export const CenterTabs: React.FC = () => {
           </div>
         )}
       </div>
+      <InstallModuleModal
+        modulePath={installTarget?.path ?? null}
+        initialScope={installTarget?.scope}
+        isRemoteFlake={installTarget?.isRemote}
+        onClose={() => setInstallTarget(null)}
+      />
     </div>
   );
 };

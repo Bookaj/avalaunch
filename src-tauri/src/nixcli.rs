@@ -145,18 +145,33 @@ pub async fn search_nixpkgs(query: &str) -> Result<Vec<SearchResult>, String> {
         return Ok(Vec::new());
     }
     let output = Command::new("nix")
-        .args(["search", "nixpkgs", query, "--json"])
+        .args([
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "search",
+            "nixpkgs",
+            query.trim(),
+            "--json",
+        ])
+        .current_dir("/tmp")
         .output()
         .await
         .map_err(|e| format!("Failed to run nix search: {}", e))?;
 
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(format!("nix search failed: {}", err));
+        return Err(if err.is_empty() {
+            format!("nix search exited with status {}", output.status)
+        } else {
+            format!("nix search failed: {}", err)
+        });
     }
 
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("Failed to parse nix search JSON: {}", e))?;
+    let stdout_str = String::from_utf8_lossy(&output.stdout);
+    let json: serde_json::Value = serde_json::from_str(&stdout_str).map_err(|e| {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        format!("Failed to parse nix search JSON: {} (stderr: {})", e, stderr)
+    })?;
 
     let mut results = Vec::new();
     if let Some(obj) = json.as_object() {
@@ -164,7 +179,7 @@ pub async fn search_nixpkgs(query: &str) -> Result<Vec<SearchResult>, String> {
             let pname = val
                 .get("pname")
                 .and_then(|v| v.as_str())
-                .unwrap_or(attr_path)
+                .unwrap_or_else(|| attr_path.split('.').last().unwrap_or(attr_path))
                 .to_string();
             let version = val
                 .get("version")
@@ -385,9 +400,15 @@ pub async fn run_switch(app: &AppHandle, repo_path: &str) -> Result<String, Stri
         c.args(["os", "switch", repo_path]);
         c
     } else if which_exists("nixos-rebuild") {
-        let mut c = Command::new("nixos-rebuild");
-        c.args(["switch", "--flake", &format!("{}#", repo_path)]);
-        c
+        if which_exists("pkexec") {
+            let mut c = Command::new("pkexec");
+            c.args(["nixos-rebuild", "switch", "--flake", &format!("{}#", repo_path)]);
+            c
+        } else {
+            let mut c = Command::new("nixos-rebuild");
+            c.args(["switch", "--flake", &format!("{}#", repo_path)]);
+            c
+        }
     } else {
         return Err("Neither 'nh' nor 'nixos-rebuild' is available on PATH.".to_string());
     };

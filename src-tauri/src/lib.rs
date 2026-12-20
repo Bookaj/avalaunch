@@ -1,33 +1,32 @@
-mod bisect;
-mod errors;
-mod flakehub;
-mod generator;
-mod mock;
-mod models;
-mod nixcli;
-mod scanner;
-mod templates;
+pub mod bisect;
+pub mod errors;
+pub mod flakehub;
+pub mod generator;
+pub mod mock;
+pub mod models;
+pub mod nixcli;
+pub mod scanner;
+pub mod templates;
 
 use models::{
-    AppState, BisectResult, DetectedTools, DryBuildResult, FlakeHubResult, FlakeInputPreview,
-    Generation, GitInfo, NixModule, RepoStatus, Scope, SearchResult, TemplateRequest,
-    TemplateResult,
+    AppState, BisectResult, DetectedTools, DiscoverFlakesResult, DryBuildResult, FlakeHubResult,
+    FlakeInputPreview, Generation, GitInfo, NixModule, RepoStatus, Scope, SearchResult,
+    TemplateRequest, TemplateResult,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, State};
 
 fn resolve_repo_file(repo: &str, path: &str) -> Result<PathBuf, String> {
+    let p = Path::new(path);
+    if p.is_absolute() {
+        return Ok(p.to_path_buf());
+    }
     if repo.trim().is_empty() {
         return Err("No repository selected.".to_string());
     }
-    let p = Path::new(path);
-    let full = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        Path::new(repo).join(p)
-    };
-    Ok(full)
+    Ok(Path::new(repo).join(p))
 }
 
 #[tauri::command]
@@ -56,12 +55,6 @@ async fn open_repo(state: State<'_, AppState>, path: String) -> Result<RepoStatu
     let base = Path::new(&trimmed);
     if !base.exists() || !base.is_dir() {
         return Err(format!("Selected path is not a directory: {}", trimmed));
-    }
-    if !base.join("flake.nix").exists() {
-        return Err(format!(
-            "Selected directory does not contain a flake.nix: {}",
-            trimmed
-        ));
     }
 
     *state.repo_path.lock().unwrap() = trimmed.clone();
@@ -188,12 +181,21 @@ fn add_package_module(
             error_message: None,
             size_bytes: body.len() as u64,
             modified_at: "2026-12-19 18:00:00".to_string(),
+            kind: if scope == Scope::Home {
+                "home".to_string()
+            } else {
+                "system".to_string()
+            },
+            has_flake_lock: true,
+            has_git: true,
+            is_flake: false,
+            writable: true,
         });
     }
 
     let repo = state.repo_path.lock().unwrap().clone();
     if repo.trim().is_empty() {
-        return Err("No repository selected.".to_string());
+        return Err("No writable flake repository selected. Open a flake directory via File -> Open Custom Directory... first.".to_string());
     }
     let full = Path::new(&repo).join(&rel_path);
     if let Some(parent) = full.parent() {
@@ -223,6 +225,15 @@ fn add_package_module(
         error_message: None,
         size_bytes,
         modified_at,
+        kind: if scope == Scope::Home {
+            "home".to_string()
+        } else {
+            "system".to_string()
+        },
+        has_flake_lock: Path::new(&repo).join("flake.lock").exists(),
+        has_git: Path::new(&repo).join(".git").exists(),
+        is_flake: false,
+        writable: true,
     })
 }
 
@@ -476,6 +487,11 @@ async fn nix_run_temp(
     }
 
     let mut cmd = tokio::process::Command::new("nix");
+    cmd.env_remove("LD_LIBRARY_PATH")
+        .env_remove("LIBRARY_PATH")
+        .env_remove("NIX_LDFLAGS")
+        .env_remove("RUSTFLAGS")
+        .env_remove("GIO_MODULE_DIR");
     cmd.arg("run");
     if allow_unfree {
         cmd.arg("--impure");
@@ -505,7 +521,8 @@ async fn nix_run_temp(
         ),
     );
 
-    cmd.stdout(std::process::Stdio::piped())
+    cmd.current_dir("/tmp")
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
 
     let mut child = cmd
@@ -549,13 +566,20 @@ async fn nix_run_temp(
         let _ = app.emit("log-line", "[nix run] Process exited cleanly (0).");
         Ok(format!("nix run {} finished", trimmed))
     } else {
-        let msg = err_buf
+        let raw_msg = err_buf
             .lines()
             .rev()
             .find(|l| !l.trim().is_empty())
             .unwrap_or("nix run exited with non-zero status")
             .to_string();
-        Err(msg)
+        if raw_msg.contains("does not provide attribute") {
+            Err(format!(
+                "This flake does not expose a runnable default app/package (it may be a NixOS/Home Manager config flake). Raw error: {}",
+                raw_msg
+            ))
+        } else {
+            Err(raw_msg)
+        }
     }
 }
 
@@ -571,6 +595,124 @@ fn stop_nix_run(app: AppHandle, state: State<'_, AppState>) -> Result<(), String
     } else {
         Err("No active nix run process.".to_string())
     }
+}
+
+#[tauri::command]
+async fn discover_flakes(
+    state: State<'_, AppState>,
+    roots: Vec<String>,
+    max_depth: Option<usize>,
+    exclude_dirs: Option<Vec<String>>,
+) -> Result<DiscoverFlakesResult, String> {
+    if *state.mock_mode.lock().unwrap() {
+        return Ok(DiscoverFlakesResult {
+            flakes: Vec::new(),
+            errors: Vec::new(),
+            cancelled: false,
+        });
+    }
+    state.scan_cancel.store(false, Ordering::Relaxed);
+    let cancel_flag = state.scan_cancel.clone();
+    let depth = max_depth.unwrap_or(4);
+    let excludes = exclude_dirs.unwrap_or_default();
+
+    tokio::task::spawn_blocking(move || {
+        scanner::discover_flakes_sync(roots, depth, excludes, &cancel_flag)
+    })
+    .await
+    .map_err(|e| format!("Discovery task failed: {}", e))
+}
+
+#[tauri::command]
+fn cancel_discover_flakes(state: State<AppState>) {
+    state.scan_cancel.store(true, Ordering::Relaxed);
+}
+
+#[tauri::command]
+async fn auto_scan_nix(
+    state: State<'_, AppState>,
+    extra_roots: Option<Vec<String>>,
+) -> Result<Vec<NixModule>, String> {
+    if *state.mock_mode.lock().unwrap() {
+        return Ok(mock::mock_scan_modules(&state));
+    }
+    state.scan_cancel.store(false, Ordering::Relaxed);
+    let cancel_flag = state.scan_cancel.clone();
+    let extras = extra_roots.unwrap_or_default();
+
+    tokio::task::spawn_blocking(move || scanner::auto_scan_default_roots(extras, &cancel_flag))
+        .await
+        .map_err(|e| format!("Auto-scan task failed: {}", e))
+}
+
+#[tauri::command]
+async fn update_flake_lock(app: AppHandle, dir_path: String) -> Result<String, String> {
+    let _ = app.emit("log-line", format!("[NixDock] Running nix flake update in {}", dir_path));
+    let out = tokio::process::Command::new("nix")
+        .arg("flake")
+        .arg("update")
+        .current_dir(&dir_path)
+        .output()
+        .await
+        .map_err(|e| format!("Failed to run nix flake update: {}", e))?;
+
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    if !stderr.is_empty() {
+        let _ = app.emit("log-line", stderr.clone());
+    }
+    if out.status.success() {
+        Ok("flake.lock updated".to_string())
+    } else {
+        Err(if stderr.trim().is_empty() {
+            "nix flake update failed".to_string()
+        } else {
+            stderr
+        })
+    }
+}
+
+#[tauri::command]
+async fn inspect_flake_capabilities(
+    state: State<'_, AppState>,
+    flake_ref: String,
+) -> Result<models::FlakeCapability, String> {
+    if *state.mock_mode.lock().unwrap() {
+        return Ok(models::FlakeCapability {
+            flake_ref,
+            runnable: true,
+            has_devshell: false,
+            has_nixos_module: false,
+            has_hm_module: false,
+            is_config_only: false,
+            label: "Runnable App".to_string(),
+        });
+    }
+    flakehub::inspect_flake_capabilities(&flake_ref).await
+}
+
+#[tauri::command]
+fn stage_install_module(
+    target_dir: String,
+    module_path: String,
+    scope: Scope,
+) -> Result<models::InstallModuleResult, String> {
+    generator::stage_install_module(&target_dir, &module_path, scope)
+}
+
+#[tauri::command]
+fn open_devshell(dir_path: String) -> Result<(), String> {
+    let terms = ["x-terminal-emulator", "kitty", "alacritty", "wezterm", "foot", "gnome-terminal", "konsole", "xterm"];
+    for term in terms {
+        if nixcli::which_exists(term) {
+            std::process::Command::new(term)
+                .args(["-e", "nix", "develop"])
+                .current_dir(&dir_path)
+                .spawn()
+                .map_err(|e| format!("Failed to launch {}: {}", term, e))?;
+            return Ok(());
+        }
+    }
+    Err("No terminal emulator found on PATH to open nix develop.".to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -606,6 +748,13 @@ pub fn run() {
             run_flake_check,
             nix_run_temp,
             stop_nix_run,
+            discover_flakes,
+            cancel_discover_flakes,
+            auto_scan_nix,
+            update_flake_lock,
+            open_devshell,
+            inspect_flake_capabilities,
+            stage_install_module,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

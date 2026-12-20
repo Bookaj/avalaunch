@@ -11,8 +11,9 @@ export const MenuStrip: React.FC = () => {
     mockMode,
     toggleMockMode,
     toggleBottomPanel,
+    defaultInstallTarget,
+    setDefaultInstallTarget,
     rescan,
-    pickAndOpenRepo,
     viewGeneratedImports,
     setTemplateModalOpen,
     setRunUriModalOpen,
@@ -55,10 +56,13 @@ export const MenuStrip: React.FC = () => {
               className={menuItemClass}
               onClick={async () => {
                 setOpenMenu(null);
-                await pickAndOpenRepo();
+                const dir = await api.pickRepoDirectory();
+                if (dir) {
+                  await useNixDockStore.getState().autoScan(dir);
+                }
               }}
             >
-              <span>Open Flake Repo...</span>
+              <span>Open Custom Directory...</span>
             </button>
             <button
               className={menuItemClass}
@@ -119,6 +123,29 @@ export const MenuStrip: React.FC = () => {
               }}
             >
               <span>Toggle Output Panel</span>
+            </button>
+            <button
+              className={menuItemClass}
+              onClick={() => {
+                window.dispatchEvent(new CustomEvent("nixdock-reset-layout"));
+                setOpenMenu(null);
+              }}
+            >
+              <span>Reset Layout</span>
+            </button>
+            <button
+              className={menuItemClass}
+              onClick={() => {
+                setDefaultInstallTarget(
+                  defaultInstallTarget === "system" ? "home" : "system"
+                );
+                setOpenMenu(null);
+              }}
+            >
+              <span>
+                Default Install Target:{" "}
+                {defaultInstallTarget === "system" ? "System" : "Home Manager"}
+              </span>
             </button>
             <button
               className={menuItemClass}

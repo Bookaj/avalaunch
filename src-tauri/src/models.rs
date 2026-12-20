@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
     System,
@@ -25,6 +26,11 @@ pub struct NixModule {
     pub error_message: Option<String>,
     pub size_bytes: u64,
     pub modified_at: String,
+    pub kind: String, // "system" | "home" | "project" | "module"
+    pub has_flake_lock: bool,
+    pub has_git: bool,
+    pub is_flake: bool,
+    pub writable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +93,43 @@ pub struct TemplateResult {
     pub module: NixModule,
     pub content: String,
     pub syntax_errors: Vec<NixError>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveredFlake {
+    pub flake_path: String,
+    pub dir_path: String,
+    pub name: String,
+    pub has_lock: bool,
+    pub modified_at: String,
+    pub has_git: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoverFlakesResult {
+    pub flakes: Vec<DiscoveredFlake>,
+    pub errors: Vec<NixError>,
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlakeCapability {
+    pub flake_ref: String,
+    pub runnable: bool,
+    pub has_devshell: bool,
+    pub has_nixos_module: bool,
+    pub has_hm_module: bool,
+    pub is_config_only: bool,
+    pub label: String, // "Runnable App" | "DevShell" | "NixOS/HM Module" | "Config — Not directly runnable"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstallModuleResult {
+    pub success: bool,
+    pub generated_content: String,
+    pub errors: Vec<NixError>,
+    pub read_only_command: Option<String>,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,6 +206,7 @@ pub struct AppState {
     pub mock_files: Mutex<HashMap<String, String>>,
     pub mock_enabled: Mutex<HashMap<String, bool>>,
     pub running_pid: Mutex<Option<u32>>,
+    pub scan_cancel: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -176,6 +220,7 @@ impl AppState {
             mock_files: Mutex::new(HashMap::new()),
             mock_enabled: Mutex::new(HashMap::new()),
             running_pid: Mutex::new(None),
+            scan_cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 }

@@ -3,6 +3,7 @@ import { api } from "./api";
 import type {
   DetectedTools,
   DiffEntry,
+  DiscoveredFlake,
   FlakeHubResult,
   FlakeInputPreview,
   Generation,
@@ -16,8 +17,30 @@ import type {
 } from "./types";
 
 const REPO_STORAGE_KEY = "nixdock_repo_path";
+const DEFAULT_INSTALL_TARGET_KEY = "avalaunch_default_install_target";
 
-export type CenterTab = "modules" | "search" | "flakehub" | "diff";
+export function resolveInstallTarget(opts: {
+  kind?: string;
+  hasNixosModule?: boolean;
+  hasHmModule?: boolean;
+  defaultTarget: Scope;
+}): Scope {
+  if (opts.hasNixosModule || opts.kind === "system") return "system";
+  if (opts.hasHmModule || opts.kind === "home") return "home";
+  return opts.defaultTarget;
+}
+
+function loadDefaultInstallTarget(): Scope {
+  try {
+    const v = localStorage.getItem(DEFAULT_INSTALL_TARGET_KEY);
+    if (v === "home" || v === "system") return v;
+  } catch {
+    // ignore
+  }
+  return "system";
+}
+
+export type CenterTab = "modules" | "discovered" | "search" | "flakehub" | "diff";
 export type BottomTab = "errors" | "log" | "git";
 export type EditorMode =
   | "module"
@@ -54,6 +77,7 @@ interface NixDockState {
   runUriModalOpen: boolean;
   nixRunActive: boolean;
   allowUnfree: boolean;
+  defaultInstallTarget: Scope;
 
   errors: NixError[];
   diffs: DiffEntry[];
@@ -65,6 +89,11 @@ interface NixDockState {
   dryBuildPassed: boolean;
   lastDryBuildText: string;
   busy: boolean;
+
+  discoveredFlakes: DiscoveredFlake[];
+  discoveringFlakes: boolean;
+  statusNote: string | null;
+  extraRoots: string[];
 
   init: () => Promise<void>;
   pickAndOpenRepo: () => Promise<void>;
@@ -99,8 +128,17 @@ interface NixDockState {
 
   setRunUriModalOpen: (open: boolean) => void;
   setAllowUnfree: (allow: boolean) => void;
+  setDefaultInstallTarget: (target: Scope) => void;
   runTemporary: (flakeRef: string, args?: string[], allowUnfreeOverride?: boolean) => Promise<void>;
   stopTemporaryRun: () => Promise<void>;
+
+  discoverFlakes: (roots: string[], maxDepth?: number) => Promise<void>;
+  cancelDiscoverFlakes: () => Promise<void>;
+  selectDiscoveredFlake: (flake: DiscoveredFlake) => Promise<void>;
+  autoScan: (extraRoot?: string) => Promise<void>;
+  runFlakeCheckForSelected: () => Promise<void>;
+  updateSelectedFlakeLock: () => Promise<void>;
+  openSelectedDevShell: () => Promise<void>;
 
   runDryBuild: () => Promise<void>;
   runBisect: () => Promise<void>;
@@ -138,6 +176,7 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
   runUriModalOpen: false,
   nixRunActive: false,
   allowUnfree: false,
+  defaultInstallTarget: loadDefaultInstallTarget(),
 
   errors: [],
   diffs: [],
@@ -149,6 +188,11 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
   dryBuildPassed: false,
   lastDryBuildText: "Not run",
   busy: false,
+
+  discoveredFlakes: [],
+  discoveringFlakes: false,
+  statusNote: null,
+  extraRoots: [],
 
   pushCliError: (item: string, err: unknown) => {
     const msg = err instanceof Error ? err.message : String(err);
@@ -184,15 +228,51 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
       return;
     }
 
-    const saved =
-      typeof localStorage !== "undefined"
-        ? localStorage.getItem(REPO_STORAGE_KEY)
-        : null;
+    await get().autoScan();
+  },
 
-    if (saved) {
-      await get().openRepoPath(saved);
-    } else if (api.isTauri()) {
-      await get().pickAndOpenRepo();
+  autoScan: async (extraRoot?: string) => {
+    const nextExtras = extraRoot
+      ? Array.from(new Set([...get().extraRoots, extraRoot]))
+      : get().extraRoots;
+    set({
+      extraRoots: nextExtras,
+      statusNote: "Scanning Nix directories...",
+    });
+    try {
+      const modules = await api.autoScanNix(nextExtras);
+      set({
+        modules,
+        statusNote: `Auto-scanned ${modules.length} .nix file(s)`,
+      });
+
+      if (!get().repoStatus && modules.length > 0) {
+        const preferred =
+          modules.find(
+            (m) =>
+              m.is_flake &&
+              m.writable &&
+              (m.kind === "system" || m.kind === "home")
+          ) ||
+          modules.find((m) => m.is_flake && m.writable) ||
+          modules.find((m) => m.writable);
+        if (preferred) {
+          const dir = preferred.path.replace(/\/[^/]+$/, "");
+          try {
+            const repoStatus = await api.openRepo(dir);
+            set({ repoStatus });
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      if (modules.length > 0 && !get().selectedModuleId) {
+        await get().selectModule(modules[0].id);
+      }
+    } catch (e) {
+      set({ statusNote: null });
+      get().pushCliError("auto_scan_nix", e);
     }
   },
 
@@ -215,12 +295,17 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
       set({
         repoStatus,
         errors: [],
+        statusNote: null,
         selectedModuleId: null,
         editorContent: "",
         originalContent: "",
         editorDirty: false,
       });
       await get().rescan();
+      if (!repoStatus.has_flake) {
+        set({ centerTab: "discovered" });
+        await get().discoverFlakes([repoStatus.path], 4);
+      }
     } catch (e) {
       if (typeof localStorage !== "undefined") {
         localStorage.removeItem(REPO_STORAGE_KEY);
@@ -259,34 +344,7 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
   setBottomTab: (tab) => set({ bottomTab: tab, bottomOpen: true }),
 
   rescan: async () => {
-    try {
-      const [modules, repoStatus] = await Promise.all([
-        api.scanModules(),
-        api.getRepoStatus(),
-      ]);
-      set({ modules, repoStatus });
-
-      // Refresh git info and generations without failing scan if git/nixos-rebuild isn't present
-      api
-        .getGitInfo()
-        .then((gitInfo) => set({ gitInfo }))
-        .catch((e) => get().pushCliError("git", e));
-
-      api
-        .listGenerations()
-        .then((generations) => set({ generations }))
-        .catch((e) => {
-          set((s) => ({
-            logs: [...s.logs, `[Generations] ${String(e)}`],
-          }));
-        });
-
-      if (modules.length > 0 && !get().selectedModuleId) {
-        await get().selectModule(modules[0].id);
-      }
-    } catch (e) {
-      get().pushCliError("scan_modules", e);
-    }
+    await get().autoScan();
   },
 
   selectModule: async (id: string) => {
@@ -413,7 +471,8 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
     try {
       const mod = await api.addPackageModule(pkg.pname, pkg.description, scope);
       set((s) => ({
-        modules: [...s.modules, mod],
+        modules: [...s.modules.filter((m) => m.id !== mod.id), mod],
+        centerTab: "modules",
         dryBuildPassed: false,
         logs: [...s.logs, `[NixDock] Added ${mod.rel_path} (${scope})`],
       }));
@@ -505,6 +564,14 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
   setTemplateModalOpen: (open: boolean) => set({ templateModalOpen: open }),
   setRunUriModalOpen: (open: boolean) => set({ runUriModalOpen: open }),
   setAllowUnfree: (allow: boolean) => set({ allowUnfree: allow }),
+  setDefaultInstallTarget: (target: Scope) => {
+    try {
+      localStorage.setItem(DEFAULT_INSTALL_TARGET_KEY, target);
+    } catch {
+      // ignore
+    }
+    set({ defaultInstallTarget: target });
+  },
 
   runTemporary: async (flakeRef: string, args: string[] = [], allowUnfreeOverride?: boolean) => {
     const unfree = allowUnfreeOverride ?? get().allowUnfree;
@@ -528,6 +595,78 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
     } catch (e) {
       set({ nixRunActive: false });
       get().pushCliError("stop nix run", e);
+    }
+  },
+
+  discoverFlakes: async (roots: string[], maxDepth = 4) => {
+    set({
+      discoveringFlakes: true,
+      statusNote: `Scanning ${roots.join(", ")} for flake.nix...`,
+    });
+    try {
+      const res = await api.discoverFlakes(roots, maxDepth);
+      set((s) => ({
+        discoveringFlakes: false,
+        discoveredFlakes: res.flakes,
+        errors: res.errors.length > 0 ? [...s.errors, ...res.errors] : s.errors,
+        statusNote: res.cancelled
+          ? `Scan cancelled (${res.flakes.length} flake(s) found)`
+          : res.flakes.length === 0
+          ? "No flake.nix files found in selected directory"
+          : `Found ${res.flakes.length} flake(s)`,
+      }));
+    } catch (e) {
+      set({ discoveringFlakes: false, statusNote: null });
+      get().pushCliError("discover_flakes", e);
+    }
+  },
+
+  cancelDiscoverFlakes: async () => {
+    await api.cancelDiscoverFlakes();
+  },
+
+  selectDiscoveredFlake: async (flake: DiscoveredFlake) => {
+    await get().openRepoPath(flake.dir_path);
+    set({ centerTab: "modules" });
+    const flakeMod = get().modules.find((m) => m.rel_path === "flake.nix");
+    if (flakeMod) {
+      await get().selectModule(flakeMod.id);
+    }
+  },
+
+  runFlakeCheckForSelected: async () => {
+    set({ busy: true, bottomOpen: true, bottomTab: "log" });
+    try {
+      const msg = await api.runFlakeCheck();
+      set((s) => ({ busy: false, logs: [...s.logs, `[NixDock] ${msg}`] }));
+    } catch (e) {
+      set({ busy: false });
+      get().pushCliError("nix flake check", e);
+    }
+  },
+
+  updateSelectedFlakeLock: async () => {
+    const mod = get().modules.find((m) => m.id === get().selectedModuleId);
+    if (!mod) return;
+    const dir = mod.path.replace(/\/[^/]+$/, "");
+    set({ busy: true, bottomOpen: true, bottomTab: "log" });
+    try {
+      const msg = await api.updateFlakeLock(dir);
+      set((s) => ({ busy: false, logs: [...s.logs, `[NixDock] ${msg}`] }));
+    } catch (e) {
+      set({ busy: false });
+      get().pushCliError("nix flake update", e);
+    }
+  },
+
+  openSelectedDevShell: async () => {
+    const mod = get().modules.find((m) => m.id === get().selectedModuleId);
+    if (!mod) return;
+    const dir = mod.path.replace(/\/[^/]+$/, "");
+    try {
+      await api.openDevShell(dir);
+    } catch (e) {
+      get().pushCliError("nix develop", e);
     }
   },
 

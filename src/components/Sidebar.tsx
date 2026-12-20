@@ -9,23 +9,30 @@ import {
 } from "lucide-react";
 import { useNixDockStore } from "../store";
 
-export const Sidebar: React.FC = () => {
+export const Sidebar: React.FC<{ width?: number }> = ({ width = 224 }) => {
   const {
     modules,
     selectedModuleId,
     selectModule,
     searchResults,
+    discoveredFlakes,
+    selectDiscoveredFlake,
     generations,
     setCenterTab,
   } = useNixDockStore();
 
   const [openSys, setOpenSys] = useState(true);
   const [openHome, setOpenHome] = useState(true);
+  const [openProjects, setOpenProjects] = useState(true);
+  const [openOther, setOpenOther] = useState(false);
+  const [openDiscovered, setOpenDiscovered] = useState(false);
   const [openSearch, setOpenSearch] = useState(false);
   const [openGens, setOpenGens] = useState(false);
 
-  const systemMods = modules.filter((m) => m.scope === "system");
-  const homeMods = modules.filter((m) => m.scope === "home");
+  const systemMods = modules.filter((m) => m.kind === "system");
+  const homeMods = modules.filter((m) => m.kind === "home");
+  const projectMods = modules.filter((m) => m.kind === "project");
+  const otherMods = modules.filter((m) => m.kind === "module");
 
   const renderModItem = (m: (typeof modules)[0]) => {
     const isSelected = m.id === selectedModuleId;
@@ -55,26 +62,76 @@ export const Sidebar: React.FC = () => {
   };
 
   return (
-    <aside className="w-56 shrink-0 bg-[#f7f7f7] dark:bg-[#1e1e1e] border-r border-gray-300 dark:border-neutral-700 overflow-y-auto p-1.5 select-none">
-      {/* System Modules */}
+    <aside
+      style={{ width }}
+      className="shrink-0 bg-[#f7f7f7] dark:bg-[#1e1e1e] border-r border-gray-300 dark:border-neutral-700 overflow-y-auto p-1.5 select-none"
+    >
+      {/* System (NixOS) */}
       <button
         onClick={() => setOpenSys(!openSys)}
         className="w-full flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-gray-600 dark:text-neutral-400 hover:text-black dark:hover:text-white"
       >
         {openSys ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-        System Modules ({systemMods.length})
+        System (NixOS) ({systemMods.length})
       </button>
       {openSys && <div className="mb-2 space-y-0.5">{systemMods.map(renderModItem)}</div>}
 
-      {/* Home Modules */}
+      {/* Home Manager */}
       <button
         onClick={() => setOpenHome(!openHome)}
         className="w-full flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-gray-600 dark:text-neutral-400 hover:text-black dark:hover:text-white"
       >
         {openHome ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-        Home Modules ({homeMods.length})
+        Home Manager ({homeMods.length})
       </button>
       {openHome && <div className="mb-2 space-y-0.5">{homeMods.map(renderModItem)}</div>}
+
+      {/* Projects & Standalone Flakes */}
+      <button
+        onClick={() => setOpenProjects(!openProjects)}
+        className="w-full flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-gray-600 dark:text-neutral-400 hover:text-black dark:hover:text-white"
+      >
+        {openProjects ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+        Projects &amp; Flakes ({projectMods.length})
+      </button>
+      {openProjects && <div className="mb-2 space-y-0.5">{projectMods.map(renderModItem)}</div>}
+
+      {/* Other Modules */}
+      <button
+        onClick={() => setOpenOther(!openOther)}
+        className="w-full flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-gray-600 dark:text-neutral-400 hover:text-black dark:hover:text-white"
+      >
+        {openOther ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+        Other Modules ({otherMods.length})
+      </button>
+      {openOther && <div className="mb-2 space-y-0.5">{otherMods.map(renderModItem)}</div>}
+
+      {/* Discovered Flakes */}
+      <button
+        onClick={() => {
+          setOpenDiscovered(!openDiscovered);
+          setCenterTab("discovered");
+        }}
+        className="w-full flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-gray-600 dark:text-neutral-400 hover:text-black dark:hover:text-white"
+      >
+        {openDiscovered ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+        Discovered Flakes ({discoveredFlakes.length})
+      </button>
+      {openDiscovered && discoveredFlakes.length > 0 && (
+        <div className="mb-2 space-y-0.5">
+          {discoveredFlakes.map((f) => (
+            <button
+              key={f.flake_path}
+              onClick={() => selectDiscoveredFlake(f)}
+              title={f.dir_path}
+              className="w-full text-left px-3 py-1 text-xs flex items-center gap-2 rounded-[4px] hover:bg-gray-200/70 dark:hover:bg-neutral-800"
+            >
+              <FileCode2 className="w-3.5 h-3.5 text-[#0067c0] shrink-0" />
+              <span className="truncate">{f.name}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Search Results */}
       <button

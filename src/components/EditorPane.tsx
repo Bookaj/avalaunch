@@ -5,7 +5,7 @@ import { Save, Undo2, Wand2, ExternalLink } from "lucide-react";
 import { useNixDockStore } from "../store";
 import { api } from "../api";
 
-export const EditorPane: React.FC = () => {
+export const EditorPane: React.FC<{ width?: number }> = ({ width = 480 }) => {
   const {
     darkMode,
     modules,
@@ -115,11 +115,19 @@ export const EditorPane: React.FC = () => {
   const lineCount = editorContent.split("\n").length;
 
   return (
-    <div className="w-[460px] xl:w-[540px] shrink-0 flex flex-col bg-white dark:bg-[#1e1e1e] overflow-hidden">
+    <div
+      style={{ width }}
+      className="shrink-0 flex flex-col bg-white dark:bg-[#1e1e1e] overflow-hidden"
+    >
       {/* Header */}
       <div className="h-9 bg-[#f3f3f3] dark:bg-[#252526] border-b border-gray-300 dark:border-neutral-700 px-2.5 flex items-center justify-between gap-2 select-none">
         <div className="text-xs font-medium truncate flex items-center gap-1.5">
           <span className="truncate">Code Editor &amp; Preview — {titlePath}</span>
+          {selectedMod && !selectedMod.writable && editorMode === "module" && (
+            <span className="px-1.5 py-0.2 rounded-[4px] bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 text-[10px] shrink-0">
+              Read-only
+            </span>
+          )}
           {editorDirty && (
             <span className="w-2 h-2 rounded-full bg-[#0067c0] shrink-0" title="Unsaved changes" />
           )}
@@ -232,7 +240,7 @@ export const EditorPane: React.FC = () => {
           onChange={(v) => setEditorContent(v ?? "")}
           onMount={handleMount}
           options={{
-            readOnly: editorMode !== "module",
+            readOnly: editorMode !== "module" || (selectedMod ? !selectedMod.writable : false),
             minimap: { enabled: false },
             fontSize: 12,
             lineNumbers: "on",

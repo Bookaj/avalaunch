@@ -15,6 +15,11 @@ export interface NixModule {
   error_message: string | null;
   size_bytes: number;
   modified_at: string;
+  kind: "system" | "home" | "project" | "module";
+  has_flake_lock: boolean;
+  has_git: boolean;
+  is_flake: boolean;
+  writable: boolean;
 }
 
 export interface NixError {
@@ -68,6 +73,39 @@ export interface TemplateResult {
   module: NixModule;
   content: string;
   syntax_errors: NixError[];
+}
+
+export interface DiscoveredFlake {
+  flake_path: string;
+  dir_path: string;
+  name: string;
+  has_lock: boolean;
+  modified_at: string;
+  has_git: boolean;
+}
+
+export interface DiscoverFlakesResult {
+  flakes: DiscoveredFlake[];
+  errors: NixError[];
+  cancelled: boolean;
+}
+
+export interface FlakeCapability {
+  flake_ref: string;
+  runnable: boolean;
+  has_devshell: boolean;
+  has_nixos_module: boolean;
+  has_hm_module: boolean;
+  is_config_only: boolean;
+  label: string;
+}
+
+export interface InstallModuleResult {
+  success: boolean;
+  generated_content: string;
+  errors: NixError[];
+  read_only_command: string | null;
+  message: string;
 }
 
 export interface DiffEntry {

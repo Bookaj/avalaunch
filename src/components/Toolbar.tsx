@@ -39,7 +39,15 @@ export const Toolbar: React.FC = () => {
     runTemporary,
     stopTemporaryRun,
     nixRunActive,
+    modules,
+    selectedModuleId,
+    runFlakeCheckForSelected,
+    updateSelectedFlakeLock,
+    openSelectedDevShell,
   } = useNixDockStore();
+
+  const selectedMod = modules.find((m) => m.id === selectedModuleId);
+  const isProject = selectedMod?.kind === "project";
 
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -228,49 +236,88 @@ export const Toolbar: React.FC = () => {
           Rescan
         </button>
 
-        <button
-          onClick={runDryBuild}
-          disabled={busy}
-          className={`${btnBase} bg-[#0067c0] hover:bg-[#005a9e] text-white border-[#0067c0]`}
-        >
-          <Play className="w-3.5 h-3.5" />
-          Dry-Build
-        </button>
+        {isProject ? (
+          <>
+            <button
+              onClick={runFlakeCheckForSelected}
+              disabled={busy}
+              className={`${btnBase} bg-[#0067c0] hover:bg-[#005a9e] text-white border-[#0067c0]`}
+            >
+              <Play className="w-3.5 h-3.5" />
+              Flake Check
+            </button>
+            <button
+              onClick={() =>
+                selectedMod &&
+                runTemporary(selectedMod.path.replace(/\/flake\.nix$/, ""))
+              }
+              disabled={busy}
+              className={`${btnBase} bg-white dark:bg-[#1e1e1e] border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700`}
+            >
+              Run (nix run)
+            </button>
+            <button
+              onClick={openSelectedDevShell}
+              disabled={busy}
+              className={`${btnBase} bg-white dark:bg-[#1e1e1e] border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700`}
+            >
+              Open DevShell
+            </button>
+            <button
+              onClick={updateSelectedFlakeLock}
+              disabled={busy}
+              className={`${btnBase} bg-white dark:bg-[#1e1e1e] border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700`}
+            >
+              Update Lock
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              onClick={runDryBuild}
+              disabled={busy}
+              className={`${btnBase} bg-[#0067c0] hover:bg-[#005a9e] text-white border-[#0067c0]`}
+            >
+              <Play className="w-3.5 h-3.5" />
+              Dry-Build
+            </button>
 
-        <button
-          onClick={runBisect}
-          disabled={busy}
-          className={`${btnBase} bg-white dark:bg-[#1e1e1e] border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700`}
-        >
-          Find Error (Bisect)
-        </button>
+            <button
+              onClick={runBisect}
+              disabled={busy}
+              className={`${btnBase} bg-white dark:bg-[#1e1e1e] border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700`}
+            >
+              Find Error (Bisect)
+            </button>
 
-        <button
-          onClick={runSwitch}
-          disabled={busy || !dryBuildPassed}
-          title={
-            dryBuildPassed
-              ? "Apply configuration"
-              : "Run a passing Dry-Build first"
-          }
-          className={`${btnBase} bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600`}
-        >
-          <CheckCircle2 className="w-3.5 h-3.5" />
-          Switch
-        </button>
+            <button
+              onClick={runSwitch}
+              disabled={busy || !dryBuildPassed}
+              title={
+                dryBuildPassed
+                  ? "Apply configuration"
+                  : "Run a passing Dry-Build first"
+              }
+              className={`${btnBase} bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600`}
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              Switch
+            </button>
 
-        <button
-          onClick={() => {
-            if (window.confirm("Rollback to previous NixOS generation?")) {
-              runRollback();
-            }
-          }}
-          disabled={busy}
-          className={`${btnBase} bg-white dark:bg-[#1e1e1e] border-gray-300 dark:border-neutral-600 hover:bg-red-50 dark:hover:bg-red-950/30 text-red-600 dark:text-red-400`}
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-          Rollback
-        </button>
+            <button
+              onClick={() => {
+                if (window.confirm("Rollback to previous NixOS generation?")) {
+                  runRollback();
+                }
+              }}
+              disabled={busy}
+              className={`${btnBase} bg-white dark:bg-[#1e1e1e] border-gray-300 dark:border-neutral-600 hover:bg-red-50 dark:hover:bg-red-950/30 text-red-600 dark:text-red-400`}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Rollback
+            </button>
+          </>
+        )}
       </div>
     </div>
   );

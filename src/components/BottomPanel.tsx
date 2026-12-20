@@ -2,7 +2,7 @@ import React from "react";
 import { ChevronDown, ChevronUp, Square } from "lucide-react";
 import { useNixDockStore } from "../store";
 
-export const BottomPanel: React.FC = () => {
+export const BottomPanel: React.FC<{ height?: number }> = ({ height = 192 }) => {
   const {
     bottomOpen,
     toggleBottomPanel,
@@ -25,8 +25,9 @@ export const BottomPanel: React.FC = () => {
 
   return (
     <div
-      className={`border-t border-gray-300 dark:border-neutral-700 bg-white dark:bg-[#1e1e1e] flex flex-col ${
-        bottomOpen ? "h-48" : "h-7"
+      style={bottomOpen ? { height } : undefined}
+      className={`border-t border-gray-300 dark:border-neutral-700 bg-white dark:bg-[#1e1e1e] flex flex-col shrink-0 ${
+        bottomOpen ? "" : "h-7"
       }`}
     >
       {/* Header */}

@@ -2,7 +2,7 @@ import React from "react";
 import { useNixDockStore } from "../store";
 
 export const StatusBar: React.FC = () => {
-  const { repoStatus, modules, lastDryBuildText, errors } = useNixDockStore();
+  const { repoStatus, modules, lastDryBuildText, errors, statusNote } = useNixDockStore();
   const enabledCount = modules.filter((m) => m.enabled).length;
 
   return (
@@ -25,6 +25,9 @@ export const StatusBar: React.FC = () => {
           Last Dry-Build: {lastDryBuildText}
           {errors.length > 0 ? ` (${errors.length} errors)` : ""}
         </span>
+        {statusNote && (
+          <span className="px-1.5 py-0.2 rounded bg-white/15">{statusNote}</span>
+        )}
       </div>
       <span>UTF-8</span>
     </footer>
