@@ -274,7 +274,7 @@ export const Toolbar: React.FC = () => {
         ) : (
           <>
             <button
-              onClick={runDryBuild}
+              onClick={() => runDryBuild()}
               disabled={busy}
               className={`${btnBase} bg-[#0067c0] hover:bg-[#005a9e] text-white border-[#0067c0]`}
             >
@@ -291,7 +291,7 @@ export const Toolbar: React.FC = () => {
             </button>
 
             <button
-              onClick={runSwitch}
+              onClick={() => runSwitch()}
               disabled={busy || !dryBuildPassed}
               title={
                 dryBuildPassed

@@ -144,6 +144,30 @@ export interface MigrationManifest {
   diff_preview: string;
 }
 
+export interface LaunchProfile {
+  id: string;
+  name: string;
+  uri: string;
+  attr: string;
+  cwd: string;
+  args: string[];
+  env: Record<string, string>;
+  allow_unfree: boolean;
+  impure: boolean;
+  status: string;
+  last_error: string | null;
+  gc_root_path: string | null;
+  desktop_entry_path: string | null;
+}
+
+export interface BuildProgressPayload {
+  phase: "evaluating" | "downloading" | "building" | "activating" | "done" | "failed" | string;
+  done: number;
+  expected: number;
+  running: number;
+  current_item: string;
+}
+
 export interface DiffEntry {
   name: string;
   action: "Added" | "Removed" | "Upgraded" | "Downgraded" | "Changed" | string;

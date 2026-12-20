@@ -173,6 +173,23 @@ pub struct MigrationManifest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LaunchProfile {
+    pub id: String,
+    pub name: String,
+    pub uri: String,
+    pub attr: String,
+    pub cwd: String,
+    pub args: Vec<String>,
+    pub env: std::collections::BTreeMap<String, String>,
+    pub allow_unfree: bool,
+    pub impure: bool,
+    pub status: String, // "Cached / Ready" | "Cold (needs eval/download)" | "Last Run Failed"
+    pub last_error: Option<String>,
+    pub gc_root_path: Option<String>,
+    pub desktop_entry_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiffEntry {
     pub name: String,
     pub action: String, // "Added" | "Removed" | "Upgraded" | "Downgraded" | "Changed"

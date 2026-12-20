@@ -1,9 +1,10 @@
 use crate::errors::parse_nix_errors;
 use crate::generator::{compute_modules_hash, write_generated_imports};
 use crate::models::{
-    DetectedTools, DiffEntry, DryBuildResult, Generation, GitInfo, NixError, NixModule,
+    AppState, DetectedTools, DiffEntry, DryBuildResult, Generation, GitInfo, NixError, NixModule,
     RepoStatus, SearchResult,
 };
+use crate::nix_progress::{BuildProgressPayload, NixProgressParser};
 use crate::scanner::format_system_time;
 use std::fs;
 use std::path::Path;
@@ -219,13 +220,26 @@ pub async fn parse_check(file_path: &str) -> Result<Vec<NixError>, String> {
 
 pub async fn run_dry_build(
     app: &AppHandle,
+    state: &AppState,
     repo_path: &str,
     modules: &[NixModule],
+    sudo_password: Option<String>,
 ) -> Result<DryBuildResult, String> {
     if repo_path.trim().is_empty() {
         return Err("No repository selected.".to_string());
     }
-    write_generated_imports(repo_path, modules)?;
+    // Only write generated-imports.nix if the target repo is writable (e.g. skip for read-only /etc/nixos)
+    let probe = Path::new(repo_path).join(".nixdock-dry-probe");
+    let is_writable = fs::write(&probe, "").is_ok();
+    if is_writable {
+        let _ = fs::remove_file(&probe);
+        write_generated_imports(repo_path, modules)?;
+    } else {
+        let _ = app.emit(
+            "log-line",
+            format!("[NixDock] {} is read-only; running dry-build without modifying generated-imports.nix", repo_path),
+        );
+    }
     let module_hash = compute_modules_hash(modules);
 
     let use_nh = which_exists("nh");
@@ -249,23 +263,74 @@ pub async fn run_dry_build(
         });
     }
 
-    let mut cmd = if use_nh {
+    let mut cmd = if sudo_password.is_some() {
+        let mut c = Command::new("sudo");
+        c.args([
+            "-S",
+            "-p",
+            "",
+            "nixos-rebuild",
+            "dry-build",
+            "--log-format",
+            "internal-json",
+            "--flake",
+            &format!("{}#", repo_path),
+        ]);
+        c
+    } else if !is_writable && which_exists("pkexec") {
+        let mut c = Command::new("pkexec");
+        c.args([
+            "nixos-rebuild",
+            "dry-build",
+            "--log-format",
+            "internal-json",
+            "--flake",
+            &format!("{}#", repo_path),
+        ]);
+        c
+    } else if use_nh {
         let mut c = Command::new("nh");
         c.args(["os", "build", "--dry", repo_path]);
         c
     } else {
         let mut c = Command::new("nixos-rebuild");
-        c.args(["dry-build", "--flake", &format!("{}#", repo_path)]);
+        c.args([
+            "dry-build",
+            "--log-format",
+            "internal-json",
+            "--flake",
+            &format!("{}#", repo_path),
+        ]);
         c
     };
 
     cmd.current_dir(repo_path)
+        .stdin(if sudo_password.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to start dry-build: {}", e))?;
+
+    if let Some(pid) = child.id() {
+        *state.running_pid.lock().unwrap() = Some(pid);
+    }
+
+    if let Some(pw) = sudo_password {
+        if let Some(mut stdin) = child.stdin.take() {
+            use tokio::io::AsyncWriteExt;
+            let _ = stdin.write_all(format!("{}\n", pw).as_bytes()).await;
+            drop(stdin);
+        }
+    }
+
+    let mut parser = NixProgressParser::new();
+    let _ = app.emit("build-progress", parser.snapshot());
 
     let mut full_log = String::new();
 
@@ -274,7 +339,9 @@ pub async fn run_dry_build(
         let app_clone = app.clone();
         tokio::spawn(async move {
             while let Ok(Some(line)) = reader.next_line().await {
-                let _ = app_clone.emit("log-line", line);
+                if !line.trim_start().starts_with("@nix ") {
+                    let _ = app_clone.emit("log-line", line);
+                }
             }
         });
     }
@@ -282,9 +349,13 @@ pub async fn run_dry_build(
     if let Some(stderr) = child.stderr.take() {
         let mut reader = BufReader::new(stderr).lines();
         while let Ok(Some(line)) = reader.next_line().await {
-            full_log.push_str(&line);
-            full_log.push('\n');
-            let _ = app.emit("log-line", line);
+            if let Some(payload) = parser.feed_line(&line) {
+                let _ = app.emit("build-progress", payload);
+            } else {
+                full_log.push_str(&line);
+                full_log.push('\n');
+                let _ = app.emit("log-line", line);
+            }
         }
     }
 
@@ -293,7 +364,22 @@ pub async fn run_dry_build(
         .await
         .map_err(|e| format!("Failed waiting for dry-build: {}", e))?;
 
+    *state.running_pid.lock().unwrap() = None;
     let success = status.success();
+    let _ = app.emit(
+        "build-finished",
+        BuildProgressPayload {
+            phase: if success { "done" } else { "failed" }.to_string(),
+            done: parser.done,
+            expected: parser.expected,
+            running: 0,
+            current_item: if success {
+                "Dry-build passed".to_string()
+            } else {
+                "Dry-build failed".to_string()
+            },
+        },
+    );
     let errors = if success {
         Vec::new()
     } else {
@@ -394,8 +480,24 @@ pub async fn compute_diff(repo_path: &str) -> Result<Vec<DiffEntry>, String> {
     Ok(entries)
 }
 
-pub async fn run_switch(app: &AppHandle, repo_path: &str) -> Result<String, String> {
-    let mut cmd = if which_exists("nh") {
+pub async fn run_switch(
+    app: &AppHandle,
+    repo_path: &str,
+    sudo_password: Option<String>,
+) -> Result<String, String> {
+    let mut cmd = if sudo_password.is_some() {
+        let mut c = Command::new("sudo");
+        c.args([
+            "-S",
+            "-p",
+            "",
+            "nixos-rebuild",
+            "switch",
+            "--flake",
+            &format!("{}#", repo_path),
+        ]);
+        c
+    } else if which_exists("nh") {
         let mut c = Command::new("nh");
         c.args(["os", "switch", repo_path]);
         c
@@ -414,10 +516,22 @@ pub async fn run_switch(app: &AppHandle, repo_path: &str) -> Result<String, Stri
     };
 
     cmd.current_dir(repo_path)
+        .stdin(if sudo_password.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
     let mut child = cmd.spawn().map_err(|e| format!("Failed to start switch: {}", e))?;
+    if let Some(pw) = sudo_password {
+        if let Some(mut stdin) = child.stdin.take() {
+            use tokio::io::AsyncWriteExt;
+            let _ = stdin.write_all(format!("{}\n", pw).as_bytes()).await;
+            drop(stdin);
+        }
+    }
     let mut err_log = String::new();
     if let Some(stderr) = child.stderr.take() {
         let mut reader = BufReader::new(stderr).lines();

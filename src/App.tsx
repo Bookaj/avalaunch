@@ -10,6 +10,8 @@ import { StatusBar } from "./components/StatusBar";
 import { NewTemplateModal } from "./components/NewTemplateModal";
 import { RunUriModal } from "./components/RunUriModal";
 import { MigrateWorkspaceModal } from "./components/MigrateWorkspaceModal";
+import { PasswordModal } from "./components/PasswordModal";
+import { BuildProgressBar } from "./components/BuildProgressBar";
 
 const LAYOUT_KEY = "nixdock_layout_v1";
 const DEFAULT_LAYOUT = {
@@ -119,10 +121,12 @@ export const App: React.FC = () => {
         />
       )}
       <BottomPanel height={layout.bottomHeight} />
+      <BuildProgressBar />
       <StatusBar />
       <NewTemplateModal />
       <RunUriModal />
       <MigrateWorkspaceModal open={migrateOpen} onClose={() => setMigrateOpen(false)} />
+      <PasswordModal />
     </div>
   );
 };

@@ -217,3 +217,91 @@ fn smoke_test_install_module_valid_and_broken() {
     println!("[Install Module] Valid + Broken guard: PASS (flagged {}, target intact)", res_fail.errors[0].item);
     let _ = fs::remove_dir_all(target_dir);
 }
+
+#[test]
+fn smoke_test_launcher_profile_gc_root_and_desktop() {
+    use nixdock_lib::launcher;
+    use nixdock_lib::models::LaunchProfile;
+    use std::collections::BTreeMap;
+
+    let flake_dir = "/tmp/avalaunch-launcher-flake";
+    let state_dir = Path::new("/tmp/avalaunch-launcher-state");
+    let apps_dir = Path::new("/tmp/avalaunch-launcher-apps");
+    let _ = fs::remove_dir_all(flake_dir);
+    let _ = fs::remove_dir_all(state_dir);
+    let _ = fs::remove_dir_all(apps_dir);
+
+    fs::create_dir_all(flake_dir).unwrap();
+    fs::write(
+        Path::new(flake_dir).join("flake.nix"),
+        r#"{
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  outputs = { self, nixpkgs }:
+    let
+      system = "x86_64-linux";
+      pkgs = import nixpkgs { inherit system; };
+      app = pkgs.writeShellScriptBin "avalaunch-smoke" ''
+        echo "AVALAUNCH_RUN_OK"
+      '';
+    in {
+      packages.${system}.default = app;
+      apps.${system}.default = {
+        type = "app";
+        program = "${app}/bin/avalaunch-smoke";
+      };
+    };
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. Save profile in state_dir (never inside flake_dir)
+    let saved = launcher::save_launch_profile(
+        state_dir,
+        LaunchProfile {
+            id: "smoke-app".to_string(),
+            name: "Smoke App".to_string(),
+            uri: format!("path:{}", flake_dir),
+            attr: "default".to_string(),
+            cwd: "/tmp".to_string(),
+            args: vec![],
+            env: BTreeMap::new(),
+            allow_unfree: false,
+            impure: false,
+            status: "Cold (needs eval/download)".to_string(),
+            last_error: None,
+            gc_root_path: None,
+            desktop_entry_path: None,
+        },
+    )
+    .expect("save_launch_profile should succeed");
+    assert!(state_dir.join("launch_profiles.json").exists());
+
+    // 2. Run from /tmp -> AVALAUNCH_RUN_OK + GC root created
+    let (ran, stdout) =
+        launcher::run_launch_profile(state_dir, &saved.id).expect("run_launch_profile should succeed");
+    assert!(stdout.contains("AVALAUNCH_RUN_OK"));
+    assert_eq!(ran.status, "Cached / Ready");
+    let gc_path = ran.gc_root_path.expect("gc_root_path should be set");
+    assert!(Path::new(&gc_path).exists(), "GC root symlink must exist");
+
+    // 3. Export .desktop shortcut and then remove it
+    let exported = launcher::export_desktop_shortcut(state_dir, apps_dir, &saved.id, false)
+        .expect("export_desktop_shortcut should succeed");
+    let desktop_path = exported.desktop_entry_path.expect("desktop_entry_path should be set");
+    let desktop_content = fs::read_to_string(&desktop_path).unwrap();
+    assert!(desktop_content.contains("Type=Application"));
+    assert!(desktop_content.contains("Name=Smoke App"));
+    assert!(desktop_content.contains("Exec="));
+
+    let removed = launcher::remove_desktop_shortcut(state_dir, &saved.id)
+        .expect("remove_desktop_shortcut should succeed");
+    assert!(removed.desktop_entry_path.is_none());
+    assert!(!Path::new(&desktop_path).exists());
+
+    println!("[Launcher] Profile + GC root + .desktop export/remove: PASS");
+
+    let _ = fs::remove_dir_all(flake_dir);
+    let _ = fs::remove_dir_all(state_dir);
+    let _ = fs::remove_dir_all(apps_dir);
+}

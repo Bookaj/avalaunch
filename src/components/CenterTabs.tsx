@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   CheckCircle2,
   AlertTriangle,
@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { resolveInstallTarget, useNixDockStore } from "../store";
 import { api } from "../api";
-import type { FlakeCapability, Scope } from "../types";
+import type { FlakeCapability, LaunchProfile, Scope } from "../types";
 import { InstallModuleModal } from "./InstallModuleModal";
 
 type SortKey = "rel_path" | "scope" | "category" | "status" | "size_bytes" | "modified_at";
@@ -55,6 +55,13 @@ export const CenterTabs: React.FC = () => {
     scope: Scope;
     isRemote: boolean;
   } | null>(null);
+  const [launchProfiles, setLaunchProfiles] = useState<LaunchProfile[]>([]);
+
+  useEffect(() => {
+    if (centerTab === "launchers") {
+      api.listLaunchProfiles().then(setLaunchProfiles).catch(() => {});
+    }
+  }, [centerTab]);
 
   const [sortKey, setSortKey] = useState<SortKey>("rel_path");
   const [sortAsc, setSortAsc] = useState(true);
@@ -110,6 +117,12 @@ export const CenterTabs: React.FC = () => {
           className={tabClass(centerTab === "flakehub")}
         >
           FlakeHub ({flakeHubResults.length})
+        </button>
+        <button
+          onClick={() => setCenterTab("launchers")}
+          className={tabClass(centerTab === "launchers")}
+        >
+          Launchers ({launchProfiles.length})
         </button>
         <button
           onClick={() => setCenterTab("diff")}
@@ -591,6 +604,117 @@ export const CenterTabs: React.FC = () => {
                           className="px-2 py-0.5 rounded-[4px] bg-[#0067c0] hover:bg-[#005a9e] text-white text-[11px]"
                         >
                           Add to Root flake.nix
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+
+        {centerTab === "launchers" && (
+          <div className="p-2 space-y-2">
+            {launchProfiles.length === 0 ? (
+              <div className="p-6 text-center text-gray-500 text-xs">
+                No pinned launchers yet. Use <strong>Run from URI... → Pin as Launcher</strong> to pin any runnable app.
+              </div>
+            ) : (
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="border-b border-gray-300 dark:border-neutral-700 text-[11px] text-gray-500">
+                  <tr>
+                    <th className="py-1.5 px-2">Name</th>
+                    <th className="py-1.5 px-2">URI</th>
+                    <th className="py-1.5 px-2">Status</th>
+                    <th className="py-1.5 px-2 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {launchProfiles.map((p) => (
+                    <tr
+                      key={p.id}
+                      className="border-b border-gray-200 dark:border-neutral-800 hover:bg-gray-50 dark:hover:bg-neutral-800/50"
+                    >
+                      <td className="py-1.5 px-2 font-medium">{p.name}</td>
+                      <td className="py-1.5 px-2 font-mono text-gray-500 truncate max-w-[220px]">
+                        {p.uri}
+                      </td>
+                      <td className="py-1.5 px-2">
+                        <span
+                          title={p.last_error || undefined}
+                          className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-medium ${
+                            p.status.startsWith("Cached")
+                              ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+                              : p.status.includes("Failed")
+                              ? "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300"
+                              : "bg-gray-100 text-gray-700 dark:bg-neutral-800 dark:text-neutral-300"
+                          }`}
+                        >
+                          {p.status}
+                        </span>
+                      </td>
+                      <td className="py-1.5 px-2 text-right space-x-1 whitespace-nowrap">
+                        <button
+                          onClick={async () => {
+                            try {
+                              const updated = await api.runLaunchProfile(p.id);
+                              setLaunchProfiles((prev) =>
+                                prev.map((x) => (x.id === p.id ? updated : x))
+                              );
+                            } catch {
+                              const list = await api.listLaunchProfiles();
+                              setLaunchProfiles(list);
+                            }
+                          }}
+                          className="px-2 py-0.5 rounded-[4px] bg-[#0067c0] hover:bg-[#005a9e] text-white text-[11px]"
+                        >
+                          Run
+                        </button>
+                        <button
+                          onClick={async () => {
+                            const updated = await api.clearProfileCache(p.id);
+                            setLaunchProfiles((prev) =>
+                              prev.map((x) => (x.id === p.id ? updated : x))
+                            );
+                          }}
+                          className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 text-[11px]"
+                        >
+                          Clear Cache
+                        </button>
+                        {p.desktop_entry_path ? (
+                          <button
+                            onClick={async () => {
+                              const updated = await api.removeDesktopShortcut(p.id);
+                              setLaunchProfiles((prev) =>
+                                prev.map((x) => (x.id === p.id ? updated : x))
+                              );
+                            }}
+                            className="px-2 py-0.5 rounded-[4px] border border-amber-400 text-amber-700 dark:text-amber-300 text-[11px]"
+                          >
+                            Remove Shortcut
+                          </button>
+                        ) : (
+                          <button
+                            onClick={async () => {
+                              const updated = await api.exportDesktopShortcut(p.id, false);
+                              setLaunchProfiles((prev) =>
+                                prev.map((x) => (x.id === p.id ? updated : x))
+                              );
+                            }}
+                            className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 text-[11px]"
+                          >
+                            Add to System Menu
+                          </button>
+                        )}
+                        <button
+                          onClick={async () => {
+                            await api.deleteLaunchProfile(p.id);
+                            setLaunchProfiles((prev) => prev.filter((x) => x.id !== p.id));
+                          }}
+                          className="px-2 py-0.5 rounded-[4px] text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 text-[11px]"
+                        >
+                          Delete
                         </button>
                       </td>
                     </tr>

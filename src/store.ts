@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { api } from "./api";
 import type {
+  BuildProgressPayload,
   DetectedTools,
   DiffEntry,
   DiscoveredFlake,
@@ -40,7 +41,7 @@ function loadDefaultInstallTarget(): Scope {
   return "system";
 }
 
-export type CenterTab = "modules" | "discovered" | "search" | "flakehub" | "diff";
+export type CenterTab = "modules" | "discovered" | "search" | "flakehub" | "launchers" | "diff";
 export type BottomTab = "errors" | "log" | "git";
 export type EditorMode =
   | "module"
@@ -89,6 +90,8 @@ interface NixDockState {
   dryBuildPassed: boolean;
   lastDryBuildText: string;
   busy: boolean;
+  buildProgress: BuildProgressPayload | null;
+  sudoPromptAction: "dry_build" | "switch" | null;
 
   discoveredFlakes: DiscoveredFlake[];
   discoveringFlakes: boolean;
@@ -140,9 +143,10 @@ interface NixDockState {
   updateSelectedFlakeLock: () => Promise<void>;
   openSelectedDevShell: () => Promise<void>;
 
-  runDryBuild: () => Promise<void>;
+  runDryBuild: (sudoPassword?: string) => Promise<void>;
   runBisect: () => Promise<void>;
-  runSwitch: () => Promise<void>;
+  runSwitch: (sudoPassword?: string) => Promise<void>;
+  setSudoPromptAction: (action: "dry_build" | "switch" | null) => void;
   runRollback: () => Promise<void>;
   goToErrorLine: (file: string, line: number) => Promise<void>;
   pushCliError: (item: string, err: unknown) => void;
@@ -188,6 +192,8 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
   dryBuildPassed: false,
   lastDryBuildText: "Not run",
   busy: false,
+  buildProgress: null,
+  sudoPromptAction: null,
 
   discoveredFlakes: [],
   discoveringFlakes: false,
@@ -217,6 +223,10 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
     await api.subscribeLogs((line) => {
       set((s) => ({ logs: [...s.logs, line] }));
     });
+    await api.subscribeBuildProgress(
+      (p) => set({ buildProgress: p }),
+      () => set({ buildProgress: null, busy: false })
+    );
     const [mockMode, tools] = await Promise.all([
       api.getMockMode(),
       api.detectTools(),
@@ -248,6 +258,8 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
 
       if (!get().repoStatus && modules.length > 0) {
         const preferred =
+          modules.find((m) => m.path === "/etc/nixos/flake.nix") ||
+          modules.find((m) => m.is_flake && m.kind === "system") ||
           modules.find(
             (m) =>
               m.is_flake &&
@@ -703,10 +715,16 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
     }
   },
 
-  runDryBuild: async () => {
+  setSudoPromptAction: (action) => set({ sudoPromptAction: action }),
+
+  runDryBuild: async (sudoPassword?: string) => {
+    if (!sudoPassword && get().repoStatus?.path === "/etc/nixos") {
+      set({ sudoPromptAction: "dry_build" });
+      return;
+    }
     set({ busy: true, bottomOpen: true, bottomTab: "log" });
     try {
-      const res = await api.runDryBuild(get().modules);
+      const res = await api.runDryBuild(get().modules, sudoPassword);
       set((s) => ({
         busy: false,
         dryBuildPassed: res.success,
@@ -769,10 +787,14 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
     }
   },
 
-  runSwitch: async () => {
+  runSwitch: async (sudoPassword?: string) => {
+    if (!sudoPassword && get().repoStatus?.path === "/etc/nixos") {
+      set({ sudoPromptAction: "switch" });
+      return;
+    }
     set({ busy: true, bottomOpen: true, bottomTab: "log" });
     try {
-      const msg = await api.runSwitch(get().modules);
+      const msg = await api.runSwitch(get().modules, sudoPassword);
       set((s) => ({ busy: false, logs: [...s.logs, `[NixDock] ${msg}`] }));
     } catch (e) {
       set({ busy: false });

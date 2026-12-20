@@ -1,10 +1,12 @@
 import type {
   BisectResult,
+  BuildProgressPayload,
   DetectedTools,
   DiscoverFlakesResult,
   DryBuildResult,
   FlakeCapability,
   InstallModuleResult,
+  LaunchProfile,
   MigrationManifest,
   FlakeHubResult,
   FlakeInputPreview,
@@ -189,8 +191,13 @@ export const api = {
     requireBackendOrMock();
     return [];
   },
-  async runDryBuild(modules: NixModule[]): Promise<DryBuildResult> {
-    if (isTauri()) return tauriInvoke("run_dry_build", { modules });
+  async runDryBuild(
+    modules: NixModule[],
+    sudoPassword?: string
+  ): Promise<DryBuildResult> {
+    if (isTauri()) {
+      return tauriInvoke("run_dry_build", { modules, sudoPassword });
+    }
     requireBackendOrMock();
     return {
       success: true,
@@ -210,8 +217,8 @@ export const api = {
       summary: "Mock bisect complete",
     };
   },
-  async runSwitch(modules: NixModule[]): Promise<string> {
-    if (isTauri()) return tauriInvoke("run_switch", { modules });
+  async runSwitch(modules: NixModule[], sudoPassword?: string): Promise<string> {
+    if (isTauri()) return tauriInvoke("run_switch", { modules, sudoPassword });
     requireBackendOrMock();
     return "Mock switched";
   },
@@ -388,6 +395,40 @@ export const api = {
     requireBackendOrMock();
     throw new Error("Requires Tauri backend");
   },
+  async listLaunchProfiles(): Promise<LaunchProfile[]> {
+    if (isTauri()) return tauriInvoke("list_launch_profiles");
+    return [];
+  },
+  async saveLaunchProfile(profile: LaunchProfile): Promise<LaunchProfile> {
+    if (isTauri()) return tauriInvoke("save_launch_profile", { profile });
+    requireBackendOrMock();
+    return profile;
+  },
+  async deleteLaunchProfile(id: string): Promise<void> {
+    if (isTauri()) return tauriInvoke("delete_launch_profile", { id });
+  },
+  async runLaunchProfile(id: string): Promise<LaunchProfile> {
+    if (isTauri()) return tauriInvoke("run_launch_profile", { id });
+    requireBackendOrMock();
+    throw new Error("Requires Tauri backend");
+  },
+  async clearProfileCache(id: string): Promise<LaunchProfile> {
+    if (isTauri()) return tauriInvoke("clear_profile_cache", { id });
+    requireBackendOrMock();
+    throw new Error("Requires Tauri backend");
+  },
+  async exportDesktopShortcut(id: string, terminal: boolean): Promise<LaunchProfile> {
+    if (isTauri()) {
+      return tauriInvoke("export_desktop_shortcut", { id, terminal });
+    }
+    requireBackendOrMock();
+    throw new Error("Requires Tauri backend");
+  },
+  async removeDesktopShortcut(id: string): Promise<LaunchProfile> {
+    if (isTauri()) return tauriInvoke("remove_desktop_shortcut", { id });
+    requireBackendOrMock();
+    throw new Error("Requires Tauri backend");
+  },
   async subscribeLogs(cb: (line: string) => void): Promise<() => void> {
     if (!isTauri()) return () => {};
     const { listen } = await import("@tauri-apps/api/event");
@@ -395,5 +436,22 @@ export const api = {
       cb(event.payload);
     });
     return unlisten;
+  },
+  async subscribeBuildProgress(
+    onProgress: (p: BuildProgressPayload) => void,
+    onFinished: (p: BuildProgressPayload) => void
+  ): Promise<() => void> {
+    if (!isTauri()) return () => {};
+    const { listen } = await import("@tauri-apps/api/event");
+    const u1 = await listen<BuildProgressPayload>("build-progress", (e) =>
+      onProgress(e.payload)
+    );
+    const u2 = await listen<BuildProgressPayload>("build-finished", (e) =>
+      onFinished(e.payload)
+    );
+    return () => {
+      u1();
+      u2();
+    };
   },
 };

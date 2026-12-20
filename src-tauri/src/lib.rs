@@ -2,10 +2,12 @@ pub mod bisect;
 pub mod errors;
 pub mod flakehub;
 pub mod generator;
+pub mod launcher;
 pub mod metadata;
 pub mod migrate;
 pub mod mock;
 pub mod models;
+pub mod nix_progress;
 pub mod nixcli;
 pub mod scanner;
 pub mod templates;
@@ -255,6 +257,7 @@ async fn run_dry_build(
     app: AppHandle,
     state: State<'_, AppState>,
     modules: Vec<NixModule>,
+    sudo_password: Option<String>,
 ) -> Result<DryBuildResult, String> {
     if *state.mock_mode.lock().unwrap() {
         {
@@ -270,7 +273,7 @@ async fn run_dry_build(
     }
 
     let repo = state.repo_path.lock().unwrap().clone();
-    let res = nixcli::run_dry_build(&app, &repo, &modules).await?;
+    let res = nixcli::run_dry_build(&app, &state, &repo, &modules, sudo_password).await?;
     *state.last_dry_build_passed.lock().unwrap() = res.success;
     *state.last_dry_build_hash.lock().unwrap() = res.module_hash.clone();
     Ok(res)
@@ -294,6 +297,7 @@ async fn run_switch(
     app: AppHandle,
     state: State<'_, AppState>,
     modules: Vec<NixModule>,
+    sudo_password: Option<String>,
 ) -> Result<String, String> {
     let passed = *state.last_dry_build_passed.lock().unwrap();
     if !passed {
@@ -310,7 +314,7 @@ async fn run_switch(
         return Ok("Mock system switched successfully!".to_string());
     }
     let repo = state.repo_path.lock().unwrap().clone();
-    nixcli::run_switch(&app, &repo).await
+    nixcli::run_switch(&app, &repo, sudo_password).await
 }
 
 #[tauri::command]
@@ -738,6 +742,50 @@ async fn switch_to_migrated_workspace(
     nixcli::get_repo_status(&workspace_dir).await
 }
 
+#[tauri::command]
+fn list_launch_profiles() -> Vec<models::LaunchProfile> {
+    launcher::list_launch_profiles(&launcher::default_state_dir())
+}
+
+#[tauri::command]
+fn save_launch_profile(profile: models::LaunchProfile) -> Result<models::LaunchProfile, String> {
+    launcher::save_launch_profile(&launcher::default_state_dir(), profile)
+}
+
+#[tauri::command]
+fn delete_launch_profile(id: String) -> Result<(), String> {
+    launcher::delete_launch_profile(&launcher::default_state_dir(), &id)
+}
+
+#[tauri::command]
+async fn run_launch_profile(id: String) -> Result<models::LaunchProfile, String> {
+    tokio::task::spawn_blocking(move || {
+        launcher::run_launch_profile(&launcher::default_state_dir(), &id).map(|(p, _)| p)
+    })
+    .await
+    .map_err(|e| format!("Run profile task failed: {}", e))?
+}
+
+#[tauri::command]
+fn clear_profile_cache(id: String) -> Result<models::LaunchProfile, String> {
+    launcher::clear_profile_cache(&launcher::default_state_dir(), &id)
+}
+
+#[tauri::command]
+fn export_desktop_shortcut(id: String, terminal: bool) -> Result<models::LaunchProfile, String> {
+    launcher::export_desktop_shortcut(
+        &launcher::default_state_dir(),
+        &launcher::default_applications_dir(),
+        &id,
+        terminal,
+    )
+}
+
+#[tauri::command]
+fn remove_desktop_shortcut(id: String) -> Result<models::LaunchProfile, String> {
+    launcher::remove_desktop_shortcut(&launcher::default_state_dir(), &id)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -780,6 +828,13 @@ pub fn run() {
             stage_install_module,
             run_workspace_migration,
             switch_to_migrated_workspace,
+            list_launch_profiles,
+            save_launch_profile,
+            delete_launch_profile,
+            run_launch_profile,
+            clear_profile_cache,
+            export_desktop_shortcut,
+            remove_desktop_shortcut,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

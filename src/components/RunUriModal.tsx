@@ -288,6 +288,33 @@ export const RunUriModal: React.FC = () => {
               Cancel
             </button>
             <button
+              type="button"
+              disabled={runBlocked || !flakeRef.trim()}
+              onClick={async () => {
+                const name = flakeRef.split(/[#/]/).pop() || flakeRef;
+                await api.saveLaunchProfile({
+                  id: "",
+                  name,
+                  uri: flakeRef,
+                  attr: "default",
+                  cwd: "/tmp",
+                  args: argsText.trim().split(/\s+/).filter(Boolean),
+                  env: {},
+                  allow_unfree: allowUnfree,
+                  impure: allowUnfree,
+                  status: "Cold (needs eval/download)",
+                  last_error: null,
+                  gc_root_path: null,
+                  desktop_entry_path: null,
+                });
+                setRunUriModalOpen(false);
+                useNixDockStore.getState().setCenterTab("launchers");
+              }}
+              className="h-7 px-3 rounded-[4px] border border-[#0067c0] text-[#0067c0] hover:bg-[#eff6fc] dark:hover:bg-[#1a3a5c]/40 font-medium disabled:opacity-40"
+            >
+              Pin as Launcher
+            </button>
+            <button
               type="submit"
               disabled={runBlocked}
               title={runBlocked ? capability?.label : "Run temporary"}
