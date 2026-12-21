@@ -594,6 +594,86 @@ pub fn splice_snippet_with_rnix(source: &str, snippet: &str) -> Result<String, S
     Ok(out)
 }
 
+pub fn write_file_with_optional_sudo(
+    full_path: &Path,
+    content: &str,
+    sudo_password: Option<&str>,
+) -> Result<(), String> {
+    if let Some(parent) = full_path.parent() {
+        if let Err(e) = fs::create_dir_all(parent) {
+            if e.raw_os_error() == Some(13) {
+                return write_via_sudo(full_path, content, sudo_password);
+            }
+            return Err(e.to_string());
+        }
+    }
+    match fs::write(full_path, content) {
+        Ok(()) => Ok(()),
+        Err(e) if e.raw_os_error() == Some(13) => write_via_sudo(full_path, content, sudo_password),
+        Err(e) => Err(format!("Failed to write {}: {}", full_path.display(), e)),
+    }
+}
+
+fn write_via_sudo(
+    full_path: &Path,
+    content: &str,
+    sudo_password: Option<&str>,
+) -> Result<(), String> {
+    let Some(pw) = sudo_password else {
+        return Err(format!(
+            "SUDO_REQUIRED: Cannot write {} without administrator privileges.",
+            full_path.display()
+        ));
+    };
+    let tmp = std::env::temp_dir().join(format!(
+        "avalaunch-sudo-write-{}.nix",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    ));
+    fs::write(&tmp, content).map_err(|e| format!("Failed to write temp file: {}", e))?;
+
+    let mut child = StdCommand::new("sudo")
+        .args([
+            "-S",
+            "-p",
+            "",
+            "install",
+            "-D",
+            "-m",
+            "644",
+            tmp.to_str().unwrap_or(""),
+            full_path.to_str().unwrap_or(""),
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("Failed to invoke sudo: {}", e)
+        })?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write;
+        let _ = stdin.write_all(format!("{}\n", pw).as_bytes());
+    }
+    let out = child.wait_with_output().map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Failed waiting for sudo: {}", e)
+    })?;
+    let _ = fs::remove_file(&tmp);
+
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() {
+            "sudo install failed (check password).".to_string()
+        } else {
+            format!("sudo install failed: {}", err)
+        })
+    }
+}
+
 pub fn insert_option_snippet(
     repo_path: &str,
     target_mode: &str, // "active_module" | "new_module"
@@ -601,6 +681,7 @@ pub fn insert_option_snippet(
     option_name: &str,
     snippet: &str,
     scope: Scope,
+    sudo_password: Option<&str>,
 ) -> Result<TemplateResult, String> {
     let expanded_repo = if repo_path.trim().is_empty() {
         PathBuf::new()
@@ -657,11 +738,7 @@ pub fn insert_option_snippet(
         (full, rel, content)
     };
 
-    if let Some(parent) = full_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    fs::write(&full_path, &new_content)
-        .map_err(|e| format!("Failed to write {}: {}", full_path.display(), e))?;
+    write_file_with_optional_sudo(&full_path, &new_content, sudo_password)?;
 
     let mut syntax_errors: Vec<NixError> = Vec::new();
     if which_exists("nix-instantiate") {

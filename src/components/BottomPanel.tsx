@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { ChevronDown, ChevronUp, Square, Terminal } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { ChevronDown, ChevronUp, Square, Terminal, Trash2, Copy } from "lucide-react";
 import { useNixDockStore } from "../store";
 import { api } from "../api";
 
@@ -12,6 +12,7 @@ export const BottomPanel: React.FC<{ height?: number }> = ({ height = 192 }) => 
     errors,
     logs,
     rawLogs,
+    appLogs,
     gitInfo,
     goToErrorLine,
     nixRunActive,
@@ -25,6 +26,39 @@ export const BottomPanel: React.FC<{ height?: number }> = ({ height = 192 }) => 
   const [shellOutput, setShellOutput] = useState<string[]>([]);
   const [shellBusy, setShellBusy] = useState(false);
   const [showRawJson, setShowRawJson] = useState(false);
+  const [logLevelFilter, setLogLevelFilter] = useState<"ALL" | "INFO" | "WARN" | "ERROR">("ALL");
+  const [logSearch, setLogSearch] = useState("");
+
+  useEffect(() => {
+    api.getAppLogs().then((entries) => {
+      if (entries.length > 0) {
+        useNixDockStore.setState({ appLogs: entries });
+      }
+    });
+    let unsub: (() => void) | undefined;
+    api.subscribeAppLogs((entry) => {
+      useNixDockStore.setState((s) => ({
+        appLogs: [...s.appLogs.slice(-999), entry],
+      }));
+    }).then((u) => {
+      unsub = u;
+    });
+    return () => {
+      unsub?.();
+    };
+  }, []);
+
+  const filteredAppLogs = appLogs.filter((entry) => {
+    if (logLevelFilter !== "ALL" && entry.level !== logLevelFilter) return false;
+    if (logSearch.trim()) {
+      const q = logSearch.trim().toLowerCase();
+      return (
+        entry.message.toLowerCase().includes(q) ||
+        entry.source.toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
 
   const lastGuiCmd = `nixos-rebuild ${
     buildOp === "Switch" ? "switch" : "dry-build"
@@ -76,6 +110,17 @@ export const BottomPanel: React.FC<{ height?: number }> = ({ height = 192 }) => 
           >
             <Terminal className="w-3 h-3" />
             Shell
+          </button>
+          <button
+            onClick={() => setBottomTab("app_logs")}
+            className={tabClass(bottomTab === "app_logs")}
+          >
+            <span>Logs</span>
+            {appLogs.length > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-gray-200 dark:bg-neutral-700 text-[10px]">
+                {appLogs.length}
+              </span>
+            )}
           </button>
         </div>
 
@@ -252,6 +297,90 @@ export const BottomPanel: React.FC<{ height?: number }> = ({ height = 192 }) => 
                   Run
                 </button>
               </form>
+            </div>
+          )}
+
+          {bottomTab === "app_logs" && (
+            <div className="h-full flex flex-col p-2 gap-1.5 text-[11px]">
+              <div className="flex items-center justify-between gap-2 shrink-0 flex-wrap">
+                <div className="flex items-center gap-1">
+                  {(["ALL", "INFO", "WARN", "ERROR"] as const).map((lvl) => (
+                    <button
+                      key={lvl}
+                      type="button"
+                      onClick={() => setLogLevelFilter(lvl)}
+                      className={`px-2 py-0.5 rounded-[4px] text-[10px] font-medium border ${
+                        logLevelFilter === lvl
+                          ? "bg-[#0067c0] text-white border-[#0067c0]"
+                          : "bg-white dark:bg-[#1e1e1e] border-gray-300 dark:border-neutral-700"
+                      }`}
+                    >
+                      {lvl}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-1.5 flex-1 max-w-xs">
+                  <input
+                    type="text"
+                    value={logSearch}
+                    onChange={(e) => setLogSearch(e.target.value)}
+                    placeholder="Filter logs..."
+                    className="flex-1 h-6 px-2 rounded-[4px] bg-white dark:bg-[#1e1e1e] border border-gray-300 dark:border-neutral-700 text-[11px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const text = filteredAppLogs
+                        .map((e) => `[${e.ts}] [${e.level}] [${e.source}] ${e.message}`)
+                        .join("\n");
+                      navigator.clipboard?.writeText(text);
+                    }}
+                    title="Copy filtered logs"
+                    className="h-6 px-2 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700 flex items-center gap-1"
+                  >
+                    <Copy className="w-3 h-3" />
+                    Copy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await api.clearAppLogs();
+                      useNixDockStore.setState({ appLogs: [] });
+                    }}
+                    title="Clear app logs"
+                    className="h-6 px-2 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-100 dark:hover:bg-neutral-700 flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    Clear
+                  </button>
+                </div>
+              </div>
+              <div className="flex-1 overflow-auto font-mono rounded-[4px] bg-[#fafafa] dark:bg-[#181818] border border-gray-200 dark:border-neutral-800 p-1.5 space-y-0.5">
+                {filteredAppLogs.length === 0 ? (
+                  <div className="text-gray-500 p-2 text-center">No log entries yet.</div>
+                ) : (
+                  filteredAppLogs.map((e, idx) => (
+                    <div key={idx} className="flex items-start gap-2 leading-snug">
+                      <span className="text-gray-400 shrink-0">{e.ts}</span>
+                      <span
+                        className={`shrink-0 font-semibold ${
+                          e.level === "ERROR"
+                            ? "text-red-600 dark:text-red-400"
+                            : e.level === "WARN"
+                            ? "text-amber-600 dark:text-amber-400"
+                            : "text-[#0067c0] dark:text-blue-400"
+                        }`}
+                      >
+                        [{e.level}]
+                      </span>
+                      <span className="text-gray-500 shrink-0">[{e.source}]</span>
+                      <span className="break-all text-gray-800 dark:text-neutral-200">
+                        {e.message}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
           )}
         </div>

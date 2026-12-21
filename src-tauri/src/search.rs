@@ -498,7 +498,8 @@ pub async fn unified_search(
                         "nixpkgs".to_string()
                     },
                     unfree_hint: false,
-                    cached_hint: rec.status != CacheFreshness::Fresh,
+                    cached_hint: rec.status != CacheFreshness::Fresh
+                        || crate::store_audit::is_in_local_store(&rec.payload.pname),
                     cache_status: rec.status,
                     fetched_at: Some(rec.fetched_at),
                     last_seen_at: Some(rec.last_seen_at),

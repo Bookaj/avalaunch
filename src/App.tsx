@@ -12,6 +12,7 @@ import { RunUriModal } from "./components/RunUriModal";
 import { MigrateWorkspaceModal } from "./components/MigrateWorkspaceModal";
 import { PasswordModal } from "./components/PasswordModal";
 import { BuildProgressBar } from "./components/BuildProgressBar";
+import { BatchStagingBar } from "./components/BatchStagingBar";
 
 const LAYOUT_KEY = "nixdock_layout_v1";
 const DEFAULT_LAYOUT = {
@@ -40,8 +41,20 @@ function loadLayout() {
 export const App: React.FC = () => {
   const init = useNixDockStore((s) => s.init);
   const bottomOpen = useNixDockStore((s) => s.bottomOpen);
+  const editorDirty = useNixDockStore((s) => s.editorDirty);
   const [layout, setLayout] = useState(loadLayout);
   const [migrateOpen, setMigrateOpen] = useState(false);
+
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (editorDirty) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [editorDirty]);
 
   useEffect(() => {
     init();
@@ -121,6 +134,7 @@ export const App: React.FC = () => {
         />
       )}
       <BottomPanel height={layout.bottomHeight} />
+      <BatchStagingBar />
       <BuildProgressBar />
       <StatusBar />
       <NewTemplateModal />

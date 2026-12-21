@@ -87,6 +87,34 @@ export const MenuStrip: React.FC<{ onOpenMigrate?: () => void }> = ({
             <button
               className={menuItemClass}
               onClick={() => {
+                const cur = useNixDockStore.getState().repoStatus?.path;
+                const host = useNixDockStore.getState().flakeAttr;
+                if (cur) {
+                  try {
+                    localStorage.setItem("nixdock_repo_path", cur);
+                    const mapRaw = localStorage.getItem("avalaunch_repo_hosts_v1");
+                    const map = mapRaw ? JSON.parse(mapRaw) : {};
+                    if (host) map[cur.trim()] = host.trim();
+                    localStorage.setItem("avalaunch_repo_hosts_v1", JSON.stringify(map));
+                  } catch {
+                    // ignore
+                  }
+                  useNixDockStore.setState((s) => ({
+                    statusNote: `Default repo saved: ${cur}${host ? `#${host}` : ""}`,
+                    logs: [
+                      ...s.logs,
+                      `[NixDock] Default config saved: ${cur}${host ? `#${host}` : ""}`,
+                    ],
+                  }));
+                }
+                setOpenMenu(null);
+              }}
+            >
+              <span>Set Current Repo as Default</span>
+            </button>
+            <button
+              className={menuItemClass}
+              onClick={() => {
                 rescan();
                 setOpenMenu(null);
               }}
@@ -244,6 +272,20 @@ export const MenuStrip: React.FC<{ onOpenMigrate?: () => void }> = ({
               }}
             >
               <span>Run from GitHub / URI...</span>
+            </button>
+            <div className="my-1 border-t border-gray-200 dark:border-neutral-700" />
+            <button
+              className={menuItemClass}
+              onClick={() => {
+                const cur = useNixDockStore.getState().experimentalEnabled;
+                useNixDockStore.getState().setExperimentalEnabled(!cur);
+                setOpenMenu(null);
+              }}
+            >
+              <span>Experimental: Snowman &amp; Snowpiercer</span>
+              <span>
+                {useNixDockStore.getState().experimentalEnabled ? "✓" : ""}
+              </span>
             </button>
           </div>
         )}

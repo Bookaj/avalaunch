@@ -291,3 +291,30 @@ export interface UnifiedSearchResponse {
   options_source: string;
   warnings: string[];
 }
+
+export type BatchLayoutMode = "separate" | "combined" | "append_active";
+
+export interface PlannedFileWrite {
+  path: string;
+  rel_path: string;
+  content: string;
+  original_content: string | null;
+  scope: Scope | null;
+  description: string;
+}
+
+export interface BatchPreview {
+  files: PlannedFileWrite[];
+  skipped_duplicates: string[];
+  warnings: string[];
+  diff_text: string;
+  layout_mode: BatchLayoutMode;
+  blocked_reason: string | null;
+}
+
+export interface AppLogEntry {
+  ts: string;
+  level: "INFO" | "WARN" | "ERROR" | "DEBUG" | string;
+  source: string;
+  message: string;
+}

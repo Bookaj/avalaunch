@@ -24,6 +24,10 @@ export const EditorPane: React.FC<{ width?: number }> = ({ width = 480 }) => {
     pendingFlakeInput,
     confirmApplyFlakeInput,
     cancelPendingFlakeInput,
+    pendingBatchPreview,
+    confirmBatchInstall,
+    cancelBatchPreview,
+    rollbackLastBatch,
     tools,
   } = useNixDockStore();
 
@@ -110,6 +114,8 @@ export const EditorPane: React.FC<{ width?: number }> = ({ width = 480 }) => {
       ? "FlakeHub README / Metadata (read-only)"
       : editorMode === "flakehub_diff"
       ? `Confirm flake.nix input: ${pendingFlakeInput?.input_name || ""}`
+      : editorMode === "batch_diff"
+      ? `Batch Preview (${pendingBatchPreview?.files.length || 0} file(s))`
       : selectedMod?.rel_path || "No file selected";
 
   const lineCount = editorContent.split("\n").length;
@@ -222,6 +228,31 @@ export const EditorPane: React.FC<{ width?: number }> = ({ width = 480 }) => {
             </button>
           </div>
         )}
+
+        {editorMode === "batch_diff" && pendingBatchPreview && (
+          <div className="flex items-center gap-1.5">
+            <button
+              disabled={Boolean(pendingBatchPreview.blocked_reason)}
+              title={pendingBatchPreview.blocked_reason || "Apply planned batch changes"}
+              onClick={confirmBatchInstall}
+              className="px-2 py-0.5 rounded-[4px] bg-emerald-600 hover:bg-emerald-700 text-white font-medium disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              Confirm &amp; Apply Batch
+            </button>
+            <button
+              onClick={rollbackLastBatch}
+              className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-200 dark:hover:bg-neutral-700"
+            >
+              Undo Last Batch
+            </button>
+            <button
+              onClick={cancelBatchPreview}
+              className="px-2 py-0.5 rounded-[4px] border border-gray-300 dark:border-neutral-600 hover:bg-gray-200 dark:hover:bg-neutral-700"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Monaco Editor */}
@@ -229,7 +260,7 @@ export const EditorPane: React.FC<{ width?: number }> = ({ width = 480 }) => {
         <Editor
           height="100%"
           language={
-            editorMode === "git" || editorMode === "flakehub_diff"
+            editorMode === "git" || editorMode === "flakehub_diff" || editorMode === "batch_diff"
               ? "diff"
               : editorMode === "flakehub_inspect"
               ? "markdown"

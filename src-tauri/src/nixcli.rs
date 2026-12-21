@@ -22,7 +22,14 @@ pub fn format_flake_target(repo_path: &str, flake_attr: Option<&str>) -> String 
     let base = expanded.to_string_lossy();
     match flake_attr.map(|s| s.trim()).filter(|s| !s.is_empty()) {
         Some(attr) => format!("{}#{}", base, attr),
-        None => format!("{}#", base),
+        None => {
+            if let Ok(text) = fs::read_to_string(expanded.join("flake.nix")) {
+                if text.contains("nixosConfigurations.nixos") {
+                    return format!("{}#nixos", base);
+                }
+            }
+            format!("{}#", base)
+        }
     }
 }
 
@@ -768,6 +775,6 @@ mod tests {
         assert_eq!(empty_host, format!("{}/Projects/nixos-homelab#", home));
 
         let none_host = format_flake_target("/etc/nixos", None);
-        assert_eq!(none_host, "/etc/nixos#");
+        assert_eq!(none_host, "/etc/nixos#nixos");
     }
 }

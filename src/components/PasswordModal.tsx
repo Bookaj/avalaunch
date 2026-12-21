@@ -6,6 +6,7 @@ export const PasswordModal: React.FC = () => {
   const {
     sudoPromptAction,
     setSudoPromptAction,
+    pendingSudoRetry,
     runDryBuild,
     runSwitch,
     repoStatus,
@@ -19,11 +20,15 @@ export const PasswordModal: React.FC = () => {
     e.preventDefault();
     const pw = password;
     const action = sudoPromptAction;
+    const retry = pendingSudoRetry;
     setPassword("");
     setSudoPromptAction(null);
-    if (action === "dry_build") {
+    useNixDockStore.setState({ pendingSudoRetry: null });
+    if (action === "write_retry" && retry) {
+      await retry(pw);
+    } else if (action === "dry_build") {
       await runDryBuild(pw);
-    } else {
+    } else if (action === "switch") {
       await runSwitch(pw);
     }
   };

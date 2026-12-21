@@ -18,10 +18,35 @@ import type {
   TemplateRequest,
   UnifiedScopeCounts,
   UnifiedSearchItem,
+  BatchLayoutMode,
+  BatchPreview,
+  AppLogEntry,
 } from "./types";
 
 const REPO_STORAGE_KEY = "nixdock_repo_path";
+const REPO_HOSTS_KEY = "avalaunch_repo_hosts_v1";
 const DEFAULT_INSTALL_TARGET_KEY = "avalaunch_default_install_target";
+
+function loadSavedRepoHosts(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(REPO_HOSTS_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+function saveRepoHost(repoPath: string, host: string) {
+  if (!repoPath.trim()) return;
+  try {
+    const map = loadSavedRepoHosts();
+    map[repoPath.trim()] = host.trim();
+    localStorage.setItem(REPO_HOSTS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
 
 export function resolveInstallTarget(opts: {
   kind?: string;
@@ -45,13 +70,24 @@ function loadDefaultInstallTarget(): Scope {
 }
 
 export type CenterTab = "modules" | "discovered" | "search" | "flakehub" | "launchers" | "diff";
-export type BottomTab = "errors" | "log" | "git" | "shell";
+export type BottomTab = "errors" | "log" | "git" | "shell" | "app_logs";
 export type EditorMode =
   | "module"
   | "generated"
   | "git"
   | "flakehub_inspect"
-  | "flakehub_diff";
+  | "flakehub_diff"
+  | "batch_diff";
+
+const EXPERIMENTAL_KEY = "avalaunch_experimental_v1";
+
+function loadExperimentalEnabled(): boolean {
+  try {
+    return localStorage.getItem(EXPERIMENTAL_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
 
 interface NixDockState {
   darkMode: boolean;
@@ -82,6 +118,10 @@ interface NixDockState {
   flakeHubResults: FlakeHubResult[];
   flakeHubSearching: boolean;
   pendingFlakeInput: FlakeInputPreview | null;
+  batchQueue: Record<string, UnifiedSearchItem>;
+  batchLayoutMode: BatchLayoutMode;
+  pendingBatchPreview: BatchPreview | null;
+  experimentalEnabled: boolean;
   templateModalOpen: boolean;
   runUriModalOpen: boolean;
   nixRunActive: boolean;
@@ -94,6 +134,7 @@ interface NixDockState {
   diffs: DiffEntry[];
   logs: string[];
   rawLogs: string[];
+  appLogs: AppLogEntry[];
   gitInfo: GitInfo;
   generations: Generation[];
   tools: DetectedTools | null;
@@ -111,7 +152,8 @@ interface NixDockState {
     phase: string;
     currentItem: string;
   } | null;
-  sudoPromptAction: "dry_build" | "switch" | null;
+  sudoPromptAction: "dry_build" | "switch" | "write_retry" | null;
+  pendingSudoRetry: ((pw: string) => Promise<void>) | null;
 
   discoveredFlakes: DiscoveredFlake[];
   discoveringFlakes: boolean;
@@ -146,15 +188,30 @@ interface NixDockState {
   insertOptionSnippet: (
     item: UnifiedSearchItem,
     targetMode: "active_module" | "new_module",
-    scopeOverride?: Scope
+    scopeOverride?: Scope,
+    sudoPassword?: string
   ) => Promise<void>;
-  addPackageAsModule: (pkg: SearchResult, scope: Scope) => Promise<void>;
+  addPackageAsModule: (
+    pkg: SearchResult,
+    scope: Scope,
+    sudoPassword?: string
+  ) => Promise<void>;
 
   searchFlakeHub: (q: string) => Promise<void>;
   inspectFlakeHub: (org: string, repo: string) => Promise<void>;
   previewAddFlakeHubInput: (org: string, repo: string, followsNixpkgs: boolean) => Promise<void>;
   confirmApplyFlakeInput: () => Promise<void>;
   cancelPendingFlakeInput: () => void;
+  toggleBatchItem: (item: UnifiedSearchItem) => void;
+  clearBatch: () => void;
+  setBatchLayoutMode: (mode: BatchLayoutMode) => void;
+  previewBatchInstall: () => Promise<void>;
+  confirmBatchInstall: () => Promise<void>;
+  cancelBatchPreview: () => void;
+  rollbackLastBatch: () => Promise<void>;
+  setExperimentalEnabled: (enabled: boolean) => void;
+  previewExperimentalAtomize: (sourcePath: string) => Promise<void>;
+  previewExperimentalMerge: (sources: string[]) => Promise<void>;
 
   setTemplateModalOpen: (open: boolean) => void;
   createFromTemplate: (req: TemplateRequest, runCheck: boolean) => Promise<void>;
@@ -178,7 +235,7 @@ interface NixDockState {
   runDryBuild: (sudoPassword?: string) => Promise<void>;
   runBisect: () => Promise<void>;
   runSwitch: (sudoPassword?: string) => Promise<void>;
-  setSudoPromptAction: (action: "dry_build" | "switch" | null) => void;
+  setSudoPromptAction: (action: "dry_build" | "switch" | "write_retry" | null) => void;
   dismissBuildTerminal: () => void;
   runRollback: () => Promise<void>;
   goToErrorLine: (file: string, line: number) => Promise<void>;
@@ -214,6 +271,10 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
   flakeHubResults: [],
   flakeHubSearching: false,
   pendingFlakeInput: null,
+  batchQueue: {},
+  batchLayoutMode: "separate",
+  pendingBatchPreview: null,
+  experimentalEnabled: loadExperimentalEnabled(),
   templateModalOpen: false,
   runUriModalOpen: false,
   nixRunActive: false,
@@ -226,6 +287,7 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
   diffs: [],
   logs: [],
   rawLogs: [],
+  appLogs: [],
   gitInfo: { status_porcelain: "", diff: "", dirty_count: 0 },
   generations: [],
   tools: null,
@@ -237,6 +299,7 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
   buildOp: null,
   buildTerminal: null,
   sudoPromptAction: null,
+  pendingSudoRetry: null,
 
   discoveredFlakes: [],
   discoveringFlakes: false,
@@ -313,9 +376,16 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
       });
 
       if (!get().repoStatus && modules.length > 0) {
+        let savedRepo: string | null = null;
+        try {
+          savedRepo = localStorage.getItem(REPO_STORAGE_KEY);
+        } catch {
+          // ignore
+        }
+
         const preferred =
-          modules.find((m) => m.path === "/etc/nixos/flake.nix") ||
-          modules.find((m) => m.is_flake && m.kind === "system") ||
+          (savedRepo &&
+            modules.find((m) => m.is_flake && m.path === `${savedRepo}/flake.nix`)) ||
           modules.find(
             (m) =>
               m.is_flake &&
@@ -323,15 +393,31 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
               (m.kind === "system" || m.kind === "home")
           ) ||
           modules.find((m) => m.is_flake && m.writable) ||
+          modules.find((m) => m.path === "/etc/nixos/flake.nix") ||
+          modules.find((m) => m.is_flake && m.kind === "system") ||
           modules.find((m) => m.writable);
-        if (preferred) {
-          const dir = preferred.path.replace(/\/[^/]+$/, "");
+
+        const targetDir =
+          savedRepo && savedRepo.trim()
+            ? savedRepo.trim()
+            : preferred?.path.replace(/\/[^/]+$/, "");
+
+        if (targetDir) {
           try {
-            const repoStatus = await api.openRepo(dir);
+            const repoStatus = await api.openRepo(targetDir);
             set({ repoStatus });
-            get().refreshFlakeHosts(dir);
+            await get().refreshFlakeHosts(targetDir);
           } catch {
-            // ignore
+            if (preferred) {
+              const fallbackDir = preferred.path.replace(/\/[^/]+$/, "");
+              try {
+                const repoStatus = await api.openRepo(fallbackDir);
+                set({ repoStatus });
+                await get().refreshFlakeHosts(fallbackDir);
+              } catch {
+                // ignore
+              }
+            }
           }
         }
       }
@@ -632,7 +718,8 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
   insertOptionSnippet: async (
     item: UnifiedSearchItem,
     targetMode: "active_module" | "new_module",
-    scopeOverride?: Scope
+    scopeOverride?: Scope,
+    sudoPassword?: string
   ) => {
     const scope = scopeOverride ?? item.target_scope ?? get().defaultInstallTarget;
     const optionName = item.option_name || item.title;
@@ -645,7 +732,8 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
         modPath,
         optionName,
         snippet,
-        scope
+        scope,
+        sudoPassword
       );
       set((s) => ({
         modules: [...s.modules.filter((m) => m.id !== res.module.id), res.module],
@@ -658,13 +746,22 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
         logs: [...s.logs, `[NixDock] Inserted ${optionName} into ${res.module.rel_path}`],
       }));
     } catch (e) {
+      const msg = String(e);
+      if (msg.includes("SUDO_REQUIRED:") && !sudoPassword) {
+        set({
+          sudoPromptAction: "write_retry",
+          pendingSudoRetry: (pw) =>
+            get().insertOptionSnippet(item, targetMode, scopeOverride, pw),
+        });
+        return;
+      }
       get().pushCliError("insert_option_snippet", e);
     }
   },
 
-  addPackageAsModule: async (pkg: SearchResult, scope: Scope) => {
+  addPackageAsModule: async (pkg: SearchResult, scope: Scope, sudoPassword?: string) => {
     try {
-      const mod = await api.addPackageModule(pkg.pname, pkg.description, scope);
+      const mod = await api.addPackageModule(pkg.pname, pkg.description, scope, sudoPassword);
       set((s) => ({
         modules: [...s.modules.filter((m) => m.id !== mod.id), mod],
         centerTab: "modules",
@@ -673,6 +770,14 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
       }));
       await get().selectModule(mod.id);
     } catch (e) {
+      const msg = String(e);
+      if (msg.includes("SUDO_REQUIRED:") && !sudoPassword) {
+        set({
+          sudoPromptAction: "write_retry",
+          pendingSudoRetry: (pw) => get().addPackageAsModule(pkg, scope, pw),
+        });
+        return;
+      }
       get().pushCliError("add_package_module", e);
     }
   },
@@ -756,6 +861,123 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
     if (sel) get().selectModule(sel);
   },
 
+  toggleBatchItem: (item: UnifiedSearchItem) => {
+    if (item.cache_status === "missing") return;
+    set((s) => {
+      const next = { ...s.batchQueue };
+      if (next[item.id]) {
+        delete next[item.id];
+      } else {
+        next[item.id] = item;
+      }
+      return { batchQueue: next };
+    });
+  },
+  clearBatch: () => set({ batchQueue: {}, pendingBatchPreview: null }),
+  setBatchLayoutMode: (mode: BatchLayoutMode) => set({ batchLayoutMode: mode }),
+  previewBatchInstall: async () => {
+    const items = Object.values(get().batchQueue);
+    if (items.length === 0) return;
+    const activeMod = get().modules.find((m) => m.id === get().selectedModuleId);
+    try {
+      const preview = await api.previewBatchInstall(
+        items,
+        get().defaultInstallTarget,
+        get().batchLayoutMode,
+        activeMod?.path ?? null
+      );
+      set({
+        pendingBatchPreview: preview,
+        editorContent: preview.diff_text,
+        originalContent: preview.diff_text,
+        editorDirty: false,
+        editorMode: "batch_diff",
+        jumpToLine: null,
+      });
+    } catch (e) {
+      get().pushCliError("preview_batch_install", e);
+    }
+  },
+  confirmBatchInstall: async () => {
+    const preview = get().pendingBatchPreview;
+    if (!preview || preview.blocked_reason) return;
+    try {
+      const count = await api.applyBatchInstall(preview);
+      set((s) => ({
+        pendingBatchPreview: null,
+        batchQueue: {},
+        dryBuildPassed: false,
+        logs: [...s.logs, `[Batch] Applied ${count} file(s). Snapshot saved for rollback.`],
+      }));
+      await get().rescan();
+      const sel = get().selectedModuleId;
+      if (sel) await get().selectModule(sel);
+    } catch (e) {
+      get().pushCliError("apply_batch_install", e);
+    }
+  },
+  cancelBatchPreview: () => {
+    set({ pendingBatchPreview: null });
+    const sel = get().selectedModuleId;
+    if (sel) get().selectModule(sel);
+  },
+  rollbackLastBatch: async () => {
+    try {
+      const msg = await api.rollbackLastBatch();
+      set((s) => ({
+        dryBuildPassed: false,
+        logs: [...s.logs, `[Batch] ${msg}`],
+      }));
+      await get().rescan();
+    } catch (e) {
+      get().pushCliError("rollback_last_batch", e);
+    }
+  },
+  setExperimentalEnabled: (enabled: boolean) => {
+    try {
+      localStorage.setItem(EXPERIMENTAL_KEY, enabled ? "true" : "false");
+    } catch {
+      // ignore
+    }
+    set({ experimentalEnabled: enabled });
+  },
+  previewExperimentalAtomize: async (sourcePath: string) => {
+    const outDir = sourcePath.replace(/\/[^/]+$/, "");
+    try {
+      const preview = await api.previewExperimentalAtomize(sourcePath, outDir);
+      set({
+        pendingBatchPreview: preview,
+        editorContent: preview.diff_text,
+        originalContent: preview.diff_text,
+        editorDirty: false,
+        editorMode: "batch_diff",
+        jumpToLine: null,
+      });
+    } catch (e) {
+      get().pushCliError("snowpiercer", e);
+    }
+  },
+  previewExperimentalMerge: async (sources: string[]) => {
+    if (sources.length < 2) {
+      get().pushCliError("snowman", "Select at least 2 modules to merge.");
+      return;
+    }
+    const targetPath = sources[0].replace(/\/[^/]+$/, "/merged-bundle.nix");
+    try {
+      const preview = await api.previewExperimentalMerge(sources, targetPath);
+      set({
+        pendingBatchPreview: preview,
+        editorContent: preview.diff_text,
+        originalContent: preview.diff_text,
+        editorDirty: false,
+        editorMode: "batch_diff",
+        jumpToLine: null,
+      });
+    } catch (e) {
+      get().pushCliError("snowman", e);
+    }
+  },
+
   setTemplateModalOpen: (open: boolean) => set({ templateModalOpen: open }),
   setRunUriModalOpen: (open: boolean) => set({ runUriModalOpen: open }),
   setAllowUnfree: (allow: boolean) => set({ allowUnfree: allow }),
@@ -769,12 +991,32 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
   },
   setFlakeAttr: async (attr: string) => {
     const saved = await api.setFlakeAttr(attr);
+    const repoPath = get().repoStatus?.path;
+    if (repoPath) saveRepoHost(repoPath, saved);
     set({ flakeAttr: saved, dryBuildPassed: false });
   },
   refreshFlakeHosts: async (repoPath: string) => {
     try {
       const hosts = await api.listFlakeHosts(repoPath);
-      set({ availableHosts: hosts });
+      const savedMap = loadSavedRepoHosts();
+      const savedHost = savedMap[repoPath.trim()];
+      const cur = get().flakeAttr.trim();
+      if (savedHost) {
+        await api.setFlakeAttr(savedHost);
+        set({ availableHosts: hosts, flakeAttr: savedHost });
+      } else if (!cur && hosts.length > 0) {
+        const autoHost =
+          hosts.length === 1
+            ? hosts[0]
+            : hosts.includes("nixos")
+            ? "nixos"
+            : hosts[0];
+        await api.setFlakeAttr(autoHost);
+        saveRepoHost(repoPath, autoHost);
+        set({ availableHosts: hosts, flakeAttr: autoHost });
+      } else {
+        set({ availableHosts: hosts });
+      }
     } catch {
       set({ availableHosts: [] });
     }

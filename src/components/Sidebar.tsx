@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -19,7 +19,23 @@ export const Sidebar: React.FC<{ width?: number }> = ({ width = 224 }) => {
     selectDiscoveredFlake,
     generations,
     setCenterTab,
+    experimentalEnabled,
+    previewExperimentalAtomize,
+    previewExperimentalMerge,
   } = useNixDockStore();
+
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    path: string;
+    name: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const close = () => setCtxMenu(null);
+    window.addEventListener("click", close);
+    return () => window.removeEventListener("click", close);
+  }, []);
 
   const [openSys, setOpenSys] = useState(true);
   const [openHome, setOpenHome] = useState(true);
@@ -43,6 +59,11 @@ export const Sidebar: React.FC<{ width?: number }> = ({ width = 224 }) => {
       <button
         key={m.id}
         onClick={() => selectModule(m.id)}
+        onContextMenu={(e) => {
+          if (!experimentalEnabled) return;
+          e.preventDefault();
+          setCtxMenu({ x: e.clientX, y: e.clientY, path: m.path, name: fileName });
+        }}
         className={`w-full text-left px-3 py-1 text-xs flex items-center gap-2 rounded-[4px] ${
           isSelected
             ? "bg-[#0067c0]/15 text-[#0067c0] dark:text-blue-300 font-medium"
@@ -186,6 +207,41 @@ export const Sidebar: React.FC<{ width?: number }> = ({ width = 224 }) => {
               <div className="text-gray-500 text-[10px]">{g.date}</div>
             </div>
           ))}
+        </div>
+      )}
+
+      {ctxMenu && experimentalEnabled && (
+        <div
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          className="fixed z-50 w-52 bg-white dark:bg-[#2b2b2b] border border-gray-300 dark:border-neutral-700 rounded-[4px] shadow-lg py-1 text-xs"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="px-2.5 py-1 text-[10px] text-gray-500 border-b border-gray-200 dark:border-neutral-700 truncate font-mono">
+            {ctxMenu.name}
+          </div>
+          <button
+            className="w-full text-left px-2.5 py-1.5 hover:bg-[#0067c0] hover:text-white"
+            onClick={() => {
+              previewExperimentalAtomize(ctxMenu.path);
+              setCtxMenu(null);
+            }}
+          >
+            Atomize (Snowpiercer 🧪)
+          </button>
+          <button
+            className="w-full text-left px-2.5 py-1.5 hover:bg-[#0067c0] hover:text-white"
+            onClick={() => {
+              const selectedMod = modules.find((m) => m.id === selectedModuleId);
+              const sources =
+                selectedMod && selectedMod.path !== ctxMenu.path
+                  ? [selectedMod.path, ctxMenu.path]
+                  : [ctxMenu.path];
+              previewExperimentalMerge(sources);
+              setCtxMenu(null);
+            }}
+          >
+            Merge (Snowman 🧪)
+          </button>
         </div>
       )}
     </aside>

@@ -1,18 +1,23 @@
+pub mod batch;
 pub mod bisect;
 pub mod cgroup;
 pub mod errors;
+pub mod experimental;
 pub mod flakehub;
 pub mod generator;
 pub mod launcher;
+pub mod logger;
 pub mod metadata;
 pub mod migrate;
 pub mod mock;
 pub mod models;
+pub mod nix_edit;
 pub mod nix_progress;
 pub mod nixcli;
 pub mod options_index;
 pub mod scanner;
 pub mod search;
+pub mod store_audit;
 pub mod templates;
 
 use models::{
@@ -142,6 +147,7 @@ fn add_package_module(
     pkg_name: String,
     description: String,
     scope: Scope,
+    sudo_password: Option<String>,
 ) -> Result<NixModule, String> {
     let clean_name = pkg_name.trim().replace('/', "-");
     let dir = match scope {
@@ -205,10 +211,7 @@ fn add_package_module(
         return Err("No writable flake repository selected. Open a flake directory via File -> Open Custom Directory... first.".to_string());
     }
     let full = Path::new(&repo).join(&rel_path);
-    if let Some(parent) = full.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    fs::write(&full, &body).map_err(|e| e.to_string())?;
+    options_index::write_file_with_optional_sudo(&full, &body, sudo_password.as_deref())?;
 
     let meta = fs::metadata(&full).ok();
     let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(body.len() as u64);
@@ -337,6 +340,7 @@ fn insert_option_snippet(
     option_name: String,
     snippet: String,
     scope: Scope,
+    sudo_password: Option<String>,
 ) -> Result<TemplateResult, String> {
     let repo = state.repo_path.lock().unwrap().clone();
     options_index::insert_option_snippet(
@@ -346,6 +350,7 @@ fn insert_option_snippet(
         &option_name,
         &snippet,
         scope,
+        sudo_password.as_deref(),
     )
 }
 
@@ -1031,6 +1036,123 @@ fn remove_desktop_shortcut(id: String) -> Result<models::LaunchProfile, String> 
     launcher::remove_desktop_shortcut(&launcher::default_state_dir(), &id)
 }
 
+#[tauri::command]
+fn preview_batch_install(
+    state: State<AppState>,
+    items: Vec<models::UnifiedSearchItem>,
+    default_scope: Scope,
+    layout_mode: batch::BatchLayoutMode,
+    active_module_path: Option<String>,
+) -> Result<batch::BatchPreview, String> {
+    let repo = state.repo_path.lock().unwrap().clone();
+    batch::preview_batch_install(
+        &repo,
+        &items,
+        default_scope,
+        layout_mode,
+        active_module_path.as_deref(),
+    )
+}
+
+#[tauri::command]
+fn apply_batch_install(
+    state: State<AppState>,
+    preview: batch::BatchPreview,
+) -> Result<usize, String> {
+    let repo = state.repo_path.lock().unwrap().clone();
+    batch::apply_batch_install(&repo, &preview)
+}
+
+#[tauri::command]
+fn rollback_last_batch() -> Result<String, String> {
+    batch::rollback_last_batch()
+}
+
+#[tauri::command]
+fn preview_experimental_merge(
+    sources: Vec<String>,
+    target_path: String,
+) -> Result<batch::BatchPreview, String> {
+    use experimental::ModuleRefactorEngine;
+    experimental::ExperimentalStubEngine.merge_modules(&sources, &target_path)
+}
+
+#[tauri::command]
+fn preview_experimental_atomize(
+    source_path: String,
+    out_dir: String,
+) -> Result<batch::BatchPreview, String> {
+    use experimental::ModuleRefactorEngine;
+    experimental::ExperimentalStubEngine.atomize_module(&source_path, &out_dir)
+}
+
+#[tauri::command]
+fn read_nix_data_config() -> Option<serde_json::Value> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    for p in [
+        format!("{}/.config/nix-data/config.json", home),
+        "/etc/nix-data/config.json".to_string(),
+    ] {
+        if let Ok(raw) = std::fs::read_to_string(&p) {
+            if let Ok(v) = serde_json::from_str(&raw) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+#[tauri::command]
+async fn update_single_flake_input(
+    app: AppHandle,
+    dir_path: String,
+    input_name: String,
+) -> Result<String, String> {
+    let _ = app.emit(
+        "log-line",
+        format!("[NixDock] Updating flake input '{}' in {}", input_name, dir_path),
+    );
+    let out = tokio::process::Command::new("nix")
+        .args(["flake", "update", &input_name])
+        .current_dir(&dir_path)
+        .output()
+        .await
+        .map_err(|e| format!("Failed to update input {}: {}", input_name, e))?;
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    if !stderr.is_empty() {
+        let _ = app.emit("log-line", stderr.clone());
+    }
+    if out.status.success() {
+        Ok(format!("Updated input '{}'", input_name))
+    } else {
+        Err(if stderr.trim().is_empty() {
+            format!("Failed to update input '{}'", input_name)
+        } else {
+            stderr
+        })
+    }
+}
+
+#[tauri::command]
+fn list_profile_packages() -> Vec<String> {
+    store_audit::list_profile_packages()
+}
+
+#[tauri::command]
+fn get_app_logs() -> Vec<logger::AppLogEntry> {
+    logger::get_logs()
+}
+
+#[tauri::command]
+fn clear_app_logs() -> Result<(), String> {
+    logger::clear_logs()
+}
+
+#[tauri::command]
+fn log_app_event(app: AppHandle, level: String, source: String, message: String) {
+    logger::record(Some(&app), &level, &source, message);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1088,6 +1210,17 @@ pub fn run() {
             cancel_active_search,
             refresh_options_index,
             insert_option_snippet,
+            preview_batch_install,
+            apply_batch_install,
+            rollback_last_batch,
+            preview_experimental_merge,
+            preview_experimental_atomize,
+            read_nix_data_config,
+            update_single_flake_input,
+            list_profile_packages,
+            get_app_logs,
+            clear_app_logs,
+            log_app_event,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
