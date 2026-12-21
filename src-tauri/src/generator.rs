@@ -5,6 +5,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+pub fn is_generated_imports_wired(repo_path: &str) -> bool {
+    if repo_path.trim().is_empty() {
+        return false;
+    }
+    let flake = expand_tilde(repo_path.trim()).join("flake.nix");
+    fs::read_to_string(flake)
+        .map(|s| s.contains("generated-imports.nix"))
+        .unwrap_or(false)
+}
+
 pub fn expand_tilde(p: &str) -> PathBuf {
     if p == "~" {
         if let Ok(home) = std::env::var("HOME") {

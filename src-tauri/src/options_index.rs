@@ -594,6 +594,19 @@ pub fn splice_snippet_with_rnix(source: &str, snippet: &str) -> Result<String, S
     Ok(out)
 }
 
+pub fn git_stage_file_if_repo(repo_path: &Path, file_path: &Path) {
+    if !repo_path.join(".git").exists() {
+        return;
+    }
+    let _ = StdCommand::new("git")
+        .args(["add", "--", file_path.to_str().unwrap_or("")])
+        .current_dir(repo_path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
 pub fn write_file_with_optional_sudo(
     full_path: &Path,
     content: &str,
@@ -739,6 +752,7 @@ pub fn insert_option_snippet(
     };
 
     write_file_with_optional_sudo(&full_path, &new_content, sudo_password)?;
+    git_stage_file_if_repo(&expanded_repo, &full_path);
 
     let mut syntax_errors: Vec<NixError> = Vec::new();
     if which_exists("nix-instantiate") {

@@ -287,6 +287,31 @@ export const MenuStrip: React.FC<{ onOpenMigrate?: () => void }> = ({
                 {useNixDockStore.getState().experimentalEnabled ? "✓" : ""}
               </span>
             </button>
+            <button
+              className={menuItemClass}
+              onClick={async () => {
+                const cur = localStorage.getItem("avalaunch_auto_add_to_menu") !== "false";
+                localStorage.setItem("avalaunch_auto_add_to_menu", cur ? "false" : "true");
+                const wired = await api.checkGeneratedImportsWired();
+                useNixDockStore.setState((s) => ({
+                  statusNote: cur
+                    ? "Auto-add to Start Menu disabled"
+                    : wired
+                    ? "Auto-add to Start Menu enabled (flake.nix wired)"
+                    : "Auto-add enabled — note: flake.nix does not import generated-imports.nix yet",
+                  logs: [
+                    ...s.logs,
+                    `[NixDock] Auto-add to Start Menu: ${!cur ? "ON" : "OFF"} (generated-imports.nix wired: ${wired})`,
+                  ],
+                }));
+                setOpenMenu(null);
+              }}
+            >
+              <span>Auto-add Programs to Start Menu</span>
+              <span>
+                {localStorage.getItem("avalaunch_auto_add_to_menu") !== "false" ? "✓" : ""}
+              </span>
+            </button>
           </div>
         )}
       </div>

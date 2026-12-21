@@ -212,6 +212,7 @@ fn add_package_module(
     }
     let full = Path::new(&repo).join(&rel_path);
     options_index::write_file_with_optional_sudo(&full, &body, sudo_password.as_deref())?;
+    options_index::git_stage_file_if_repo(Path::new(&repo), &full);
 
     let meta = fs::metadata(&full).ok();
     let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(body.len() as u64);
@@ -1144,6 +1145,12 @@ fn get_app_logs() -> Vec<logger::AppLogEntry> {
 }
 
 #[tauri::command]
+fn check_generated_imports_wired(state: State<AppState>) -> bool {
+    let repo = state.repo_path.lock().unwrap().clone();
+    generator::is_generated_imports_wired(&repo)
+}
+
+#[tauri::command]
 fn clear_app_logs() -> Result<(), String> {
     logger::clear_logs()
 }
@@ -1221,6 +1228,7 @@ pub fn run() {
             get_app_logs,
             clear_app_logs,
             log_app_event,
+            check_generated_imports_wired,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

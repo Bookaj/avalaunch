@@ -319,6 +319,10 @@ export const api = {
     if (isTauri()) return tauriInvoke("list_profile_packages");
     return [];
   },
+  async checkGeneratedImportsWired(): Promise<boolean> {
+    if (isTauri()) return tauriInvoke("check_generated_imports_wired");
+    return true;
+  },
   async getAppLogs(): Promise<AppLogEntry[]> {
     if (isTauri()) return tauriInvoke("get_app_logs");
     return [];

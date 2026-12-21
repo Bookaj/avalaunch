@@ -450,6 +450,7 @@ pub fn apply_batch_install(repo_path: &str, preview: &BatchPreview) -> Result<us
             let _ = restore_snapshot(&snapshot, idx);
             return Err(format!("Failed to write {}: {}", f.rel_path, e));
         }
+        crate::options_index::git_stage_file_if_repo(Path::new(repo_path), p);
     }
 
     Ok(preview.files.len())
