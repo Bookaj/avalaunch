@@ -20,6 +20,7 @@
         buildInputs = with pkgs; [
           webkitgtk_4_1
           gtk3
+          gsettings-desktop-schemas
           libsoup_3
           openssl
           glib-networking
@@ -48,6 +49,7 @@
           shellHook = ''
             export LD_LIBRARY_PATH=${pkgs.lib.makeLibraryPath buildInputs}:$LD_LIBRARY_PATH
             export GIO_MODULE_DIR="${pkgs.glib-networking}/lib/gio/modules/"
+            export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
             export LIBRARY_PATH="${pkgs.glibc}/lib''${LIBRARY_PATH:+:$LIBRARY_PATH}"
             export RUSTFLAGS="-C link-arg=-L${pkgs.glibc}/lib -C link-arg=-Wl,-rpath-link,${pkgs.glibc}/lib"
             export CARGO_TARGET_DIR="/tmp/nixdock-target"

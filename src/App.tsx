@@ -41,6 +41,8 @@ function loadLayout() {
 export const App: React.FC = () => {
   const init = useNixDockStore((s) => s.init);
   const bottomOpen = useNixDockStore((s) => s.bottomOpen);
+  const centerTab = useNixDockStore((s) => s.centerTab);
+  const showEditor = centerTab !== "main" && centerTab !== "workflow" && centerTab !== "diff";
   const editorDirty = useNixDockStore((s) => s.editorDirty);
   const [layout, setLayout] = useState(loadLayout);
   const [migrateOpen, setMigrateOpen] = useState(false);
@@ -109,17 +111,21 @@ export const App: React.FC = () => {
           title="Drag to resize sidebar"
         />
         <CenterTabs />
-        <div
-          onMouseDown={startDrag("x", (d) =>
-            setLayout((l) => ({
-              ...l,
-              editorWidth: Math.max(280, Math.min(820, layout.editorWidth - d)),
-            }))
-          )}
-          className="w-1 cursor-col-resize hover:bg-[#0067c0]/60 transition-colors shrink-0"
-          title="Drag to resize editor"
-        />
-        <EditorPane width={layout.editorWidth} />
+        {showEditor && (
+          <>
+            <div
+              onMouseDown={startDrag("x", (d) =>
+                setLayout((l) => ({
+                  ...l,
+                  editorWidth: Math.max(280, Math.min(820, layout.editorWidth - d)),
+                }))
+              )}
+              className="w-1 cursor-col-resize hover:bg-[#0067c0]/60 transition-colors shrink-0"
+              title="Drag to resize editor"
+            />
+            <EditorPane width={layout.editorWidth} />
+          </>
+        )}
       </div>
       {bottomOpen && (
         <div

@@ -318,3 +318,158 @@ export interface AppLogEntry {
   source: string;
   message: string;
 }
+
+export type CompilerEnvPreset =
+  | "gcc_stdenv"
+  | "clang_stdenv"
+  | "libcxx_stdenv"
+  | "pkgs_llvm"
+  | "pkgs_static"
+  | "pkgs_cross"
+  | "wrap_cc"
+  | "build_fhs_env";
+
+export type CompilerEnvTargetMode = "shell_nix" | "package_nix" | "flake_wire";
+
+export interface CompilerEnvRequest {
+  preset: CompilerEnvPreset;
+  name: string;
+  target_mode: CompilerEnvTargetMode;
+  rel_path: string;
+  strict_deps: boolean;
+  native_build_inputs: string[];
+  build_inputs: string[];
+  deps_build_build: string[];
+  native_check_inputs: string[];
+  cross_target: string;
+  rust_static_caveat: boolean;
+  hardening_disable: string[];
+  hardening_enable: string[];
+  nix_debug: number | null;
+  pre_configure_ld_cc: boolean;
+  wrap_cc: {
+    cc: string;
+    bintools: string;
+    libc: string;
+    no_libc: boolean;
+    native_libc: boolean;
+    libcxx: string;
+    is_clang: boolean;
+    is_gnu: boolean;
+    is_ccache: boolean;
+    extra_tools: string[];
+    extra_packages: string[];
+    extra_build_commands: string;
+  } | null;
+  fhs: {
+    name: string;
+    target_pkgs: string[];
+    multi_pkgs: string[];
+    run_script: string;
+    profile: string;
+  } | null;
+}
+
+export type WorkflowLayer =
+  | "system_topology"
+  | "composition"
+  | "execution"
+  | "raw_escape";
+
+export type WorkflowSpace = "config" | "disk" | "pipeline";
+export type EdgeKind = "intra_config" | "intra_disk" | "symlink_bridge" | "gate";
+
+export type SyncState = "synced" | "drifted" | "conflict";
+export type DependencyColor = "build" | "host" | "target";
+
+export interface WorkflowProvenance {
+  repo_rev: string;
+  flake_lock_hash: string;
+  file_path: string;
+  cst_byte_range: [number, number] | null;
+  line: number | null;
+  attr_path: string | null;
+}
+
+export interface WorkflowNode {
+  id: string;
+  label: string;
+  subtitle: string;
+  space: WorkflowSpace;
+  layer: WorkflowLayer;
+  kind: string;
+  sync_state: SyncState;
+  dep_colors: DependencyColor[];
+  provenance: WorkflowProvenance;
+  runtime_badge: string | null;
+  group_id: string | null;
+  detail: string | null;
+  canonical_path: string | null;
+  writable: boolean | null;
+}
+
+export interface WorkflowEdge {
+  id: string;
+  source: string;
+  target: string;
+  label: string;
+  edge_kind: EdgeKind;
+  dep_color: DependencyColor | null;
+  conflict: boolean;
+}
+
+export interface CriticalPathSummary {
+  source: string;
+  total_nodes: number;
+  conflict_count: number;
+  drifted_count: number;
+  eval_profiler_available: boolean;
+  note: string;
+}
+
+export interface WorkflowGraph {
+  repo_path: string;
+  host: string;
+  revision: number;
+  cache_hit: boolean;
+  has_conflict: boolean;
+  conflict_node_ids: string[];
+  nodes: WorkflowNode[];
+  edges: WorkflowEdge[];
+  profiling: CriticalPathSummary;
+}
+
+export interface WorkflowLayoutState {
+  repo_path: string;
+  positions: Record<string, { x: number; y: number }>;
+  collapsed_groups: string[];
+  updated_at: string;
+}
+
+export interface WorkflowOpcodeSpec {
+  opcode: string;
+  family: string;
+  gate: string;
+  description: string;
+}
+
+export interface WorkflowOpcodeDispatchResult {
+  allowed: boolean;
+  opcode: string;
+  resolved_command: string;
+  message: string;
+}
+
+export interface WorkflowPatchRequest {
+  kind: "overlay" | "option_override";
+  target_name: string;
+  expr: string;
+  priority: "default" | "standard" | "force";
+}
+
+export interface WorkflowPatchPreview {
+  patch_nix: string;
+  syntax_ok: boolean;
+  validation_message: string;
+  priority_value: number;
+}

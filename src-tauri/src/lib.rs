@@ -1,6 +1,7 @@
 pub mod batch;
 pub mod bisect;
 pub mod cgroup;
+pub mod compiler_env;
 pub mod errors;
 pub mod experimental;
 pub mod flakehub;
@@ -18,7 +19,9 @@ pub mod options_index;
 pub mod scanner;
 pub mod search;
 pub mod store_audit;
+pub mod store_bridge;
 pub mod templates;
+pub mod workflow;
 
 use models::{
     AppState, BisectResult, DetectedTools, DiscoverFlakesResult, DryBuildResult, FlakeHubResult,
@@ -1151,6 +1154,124 @@ fn check_generated_imports_wired(state: State<AppState>) -> bool {
 }
 
 #[tauri::command]
+fn preview_compiler_env(
+    state: State<AppState>,
+    request: compiler_env::CompilerEnvRequest,
+) -> Result<batch::BatchPreview, String> {
+    let repo = state.repo_path.lock().unwrap().clone();
+    compiler_env::preview_compiler_env(&repo, &request)
+}
+
+#[tauri::command]
+async fn verify_compiler_env(
+    state: State<'_, AppState>,
+    file_path: String,
+    enable_flamegraph: bool,
+) -> Result<compiler_env::CompilerEnvVerification, String> {
+    let repo = state.repo_path.lock().unwrap().clone();
+    let dir = if repo.trim().is_empty() {
+        None
+    } else {
+        Some(repo.as_str())
+    };
+    compiler_env::verify_compiler_env(&file_path, dir, enable_flamegraph).await
+}
+
+#[tauri::command]
+fn build_workflow_graph(
+    state: State<AppState>,
+    modules: Vec<NixModule>,
+    repo_rev: String,
+    dirty: bool,
+    dry_build_passed: bool,
+) -> workflow::WorkflowGraph {
+    let repo = state.repo_path.lock().unwrap().clone();
+    let host = state.flake_attr.lock().unwrap().clone();
+    workflow::build_workflow_graph(&repo, &host, &modules, &repo_rev, dirty, dry_build_passed)
+}
+
+#[tauri::command]
+fn load_workflow_layout(repo_path: String) -> Option<workflow::cache::WorkflowLayoutState> {
+    let path = workflow::cache::default_layout_path(&repo_path);
+    workflow::cache::load_layout_file(&path)
+}
+
+#[tauri::command]
+fn save_workflow_layout(
+    layout: workflow::cache::WorkflowLayoutState,
+) -> Result<(), String> {
+    let path = workflow::cache::default_layout_path(&layout.repo_path);
+    workflow::cache::save_layout_file(&path, &layout)
+}
+
+#[tauri::command]
+fn list_workflow_opcodes() -> Vec<workflow::sequencer::OpcodeSpec> {
+    workflow::sequencer::known_opcodes()
+}
+
+#[tauri::command]
+fn dispatch_workflow_opcode(
+    state: State<AppState>,
+    opcode: String,
+    sync_state: workflow::SyncState,
+) -> workflow::sequencer::OpcodeDispatchResult {
+    let repo = state.repo_path.lock().unwrap().clone();
+    let host = state.flake_attr.lock().unwrap().clone();
+    workflow::sequencer::dispatch_opcode(&opcode, &repo, &host, sync_state)
+}
+
+#[tauri::command]
+fn preview_workflow_patch(
+    request: workflow::patch::WorkflowPatchRequest,
+) -> workflow::patch::WorkflowPatchPreview {
+    workflow::patch::preview_patch(&request)
+}
+
+#[tauri::command]
+async fn list_dead_store_candidates() -> Result<Vec<store_bridge::DeadStoreItem>, String> {
+    tokio::task::spawn_blocking(store_bridge::scan_dead_store_candidates)
+        .await
+        .map_err(|e| format!("GC scan task failed: {e}"))?
+}
+
+#[tauri::command]
+fn rescue_dead_store_item(
+    store_path: String,
+    app_name: String,
+    enabled: bool,
+) -> Result<store_bridge::GeneratedAppModule, String> {
+    store_bridge::pin_gc_root(&store_path, &app_name)?;
+    let content = store_bridge::render_garbage_app_module(&app_name, &store_path, enabled);
+    store_bridge::write_app_module(&app_name, &content, "garbage", enabled)
+}
+
+#[tauri::command]
+fn generate_flake_app_module(
+    app_name: String,
+    flake_ref: String,
+    locked_rev: Option<String>,
+    enabled: bool,
+) -> Result<store_bridge::GeneratedAppModule, String> {
+    let content = store_bridge::render_flake_app_module(
+        &app_name,
+        &flake_ref,
+        locked_rev.as_deref(),
+        enabled,
+    );
+    store_bridge::write_app_module(&app_name, &content, "flake", enabled)
+}
+
+#[tauri::command]
+fn list_avalaunch_gcroots() -> Vec<String> {
+    store_bridge::list_gc_roots()
+}
+
+#[tauri::command]
+fn remove_avalaunch_gcroot(app_name: String) -> Result<(), String> {
+    store_bridge::remove_gc_root(&app_name)
+}
+
+#[tauri::command]
 fn clear_app_logs() -> Result<(), String> {
     logger::clear_logs()
 }
@@ -1229,6 +1350,19 @@ pub fn run() {
             clear_app_logs,
             log_app_event,
             check_generated_imports_wired,
+            preview_compiler_env,
+            verify_compiler_env,
+            build_workflow_graph,
+            load_workflow_layout,
+            save_workflow_layout,
+            list_workflow_opcodes,
+            dispatch_workflow_opcode,
+            preview_workflow_patch,
+            list_dead_store_candidates,
+            rescue_dead_store_item,
+            generate_flake_app_module,
+            list_avalaunch_gcroots,
+            remove_avalaunch_gcroot,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

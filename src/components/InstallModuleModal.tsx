@@ -12,9 +12,13 @@ export const InstallModuleModal: React.FC<{
 }> = ({ modulePath, initialScope, isRemoteFlake = false, onClose }) => {
   const { repoStatus, rescan, defaultInstallTarget } = useNixDockStore();
   const [scope, setScope] = useState<Scope>(initialScope ?? defaultInstallTarget);
+  const [installMode, setInstallMode] = useState<"flake_system" | "flake_hm" | "standalone_hm">(
+    (initialScope ?? defaultInstallTarget) === "home" ? "flake_hm" : "flake_system"
+  );
   const [targetDir, setTargetDir] = useState(
     repoStatus?.path || (scope === "system" ? "/etc/nixos" : "~/nixos-config")
   );
+  const isReadOnlyTarget = targetDir.trim().startsWith("/etc/nixos");
   const [result, setResult] = useState<InstallModuleResult | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -80,6 +84,54 @@ export const InstallModuleModal: React.FC<{
             <div className="px-2 py-1 rounded-[4px] bg-[#fafafa] dark:bg-[#1e1e1e] border border-gray-200 dark:border-neutral-700 font-mono truncate">
               {modulePath}
             </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="font-medium">Install Destination</div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  ["flake_system", "This Flake (System)", "system", repoStatus?.path || "/etc/nixos"],
+                  ["flake_hm", "Internal HM", "home", repoStatus?.path || "/etc/nixos"],
+                  ["standalone_hm", "Standalone HM (~)", "home", "~/.config/home-manager"],
+                ] as const
+              ).map(([mode, label, targetScope, dir]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => {
+                    setInstallMode(mode);
+                    setScope(targetScope);
+                    setTargetDir(dir);
+                  }}
+                  className={`px-2 py-1.5 rounded-[4px] border text-[11px] font-medium transition-colors ${
+                    installMode === mode
+                      ? "border-[#0067c0] bg-[#0067c0]/10 text-[#0067c0] dark:text-blue-300"
+                      : "border-gray-300 dark:border-neutral-700 hover:border-[#0067c0]"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {isReadOnlyTarget && (
+              <div className="p-2 rounded-[4px] bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[11px] flex items-center justify-between gap-2">
+                <span>
+                  <code className="font-mono">{targetDir}</code> is read-only (requires <code className="font-mono">sudo</code>).
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInstallMode("standalone_hm");
+                    setScope("home");
+                    setTargetDir("~/.config/home-manager");
+                  }}
+                  className="text-[#0067c0] hover:underline font-medium shrink-0"
+                >
+                  Use Standalone HM
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-2">

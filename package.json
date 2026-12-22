@@ -13,6 +13,8 @@
     "@monaco-editor/react": "^4.6.0",
     "@tauri-apps/api": "^2.0.0",
     "@tauri-apps/plugin-dialog": "^2.0.0",
+    "@xyflow/react": "^13.1.0",
+    "elkjs": "^0.12.2",
     "lucide-react": "^0.454.0",
     "monaco-editor": "^0.52.0",
     "zustand": "^5.0.1"

@@ -11,6 +11,7 @@ import { api } from "../api";
 import type { FlakeCapability, LaunchProfile, Scope } from "../types";
 import { InstallModuleModal } from "./InstallModuleModal";
 import { UnifiedSearchHub } from "./UnifiedSearchHub";
+import { WorkflowCanvas } from "./WorkflowCanvas";
 
 type SortKey = "rel_path" | "scope" | "category" | "status" | "size_bytes" | "modified_at";
 
@@ -29,8 +30,7 @@ export const CenterTabs: React.FC = () => {
     toggleModuleEnabled,
     centerTab,
     setCenterTab,
-    searchResults,
-    unifiedResults,
+    searchQuery,
     flakeHubQuery,
     flakeHubResults,
     flakeHubSearching,
@@ -64,6 +64,8 @@ export const CenterTabs: React.FC = () => {
     isRemote: boolean;
   } | null>(null);
   const [launchProfiles, setLaunchProfiles] = useState<LaunchProfile[]>([]);
+  const [gcLaunchers, setGcLaunchers] = useState<Array<{ store_path: string; name: string; hash: string }>>([]);
+  const [gcLaunchersLoading, setGcLaunchersLoading] = useState(false);
 
   useEffect(() => {
     if (centerTab === "launchers") {
@@ -74,7 +76,18 @@ export const CenterTabs: React.FC = () => {
   const [sortKey, setSortKey] = useState<SortKey>("rel_path");
   const [sortAsc, setSortAsc] = useState(true);
 
-  const sortedModules = [...modules].sort((a, b) => {
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredModules = normalizedQuery
+    ? modules.filter(
+        (m) =>
+          m.name.toLowerCase().includes(normalizedQuery) ||
+          m.rel_path.toLowerCase().includes(normalizedQuery) ||
+          m.path.toLowerCase().includes(normalizedQuery) ||
+          m.description.toLowerCase().includes(normalizedQuery)
+      )
+    : modules;
+
+  const sortedModules = [...filteredModules].sort((a, b) => {
     if (sortKey === "size_bytes") {
       return sortAsc ? a.size_bytes - b.size_bytes : b.size_bytes - a.size_bytes;
     }
@@ -103,34 +116,22 @@ export const CenterTabs: React.FC = () => {
       {/* Tab Header */}
       <div className="flex items-center bg-[#f3f3f3] dark:bg-[#252526] border-b border-gray-300 dark:border-neutral-700 px-2 select-none">
         <button
+          onClick={() => setCenterTab("main")}
+          className={tabClass(centerTab === "main")}
+        >
+          Main
+        </button>
+        <button
           onClick={() => setCenterTab("modules")}
           className={tabClass(centerTab === "modules")}
         >
-          Modules List ({modules.length})
+          Modules ({normalizedQuery ? `${filteredModules.length}/${modules.length}` : modules.length})
         </button>
         <button
-          onClick={() => setCenterTab("discovered")}
-          className={tabClass(centerTab === "discovered")}
+          onClick={() => setCenterTab("workflow")}
+          className={tabClass(centerTab === "workflow")}
         >
-          Discovered Flakes ({discoveredFlakes.length})
-        </button>
-        <button
-          onClick={() => setCenterTab("search")}
-          className={tabClass(centerTab === "search")}
-        >
-          Search &amp; Discovery ({unifiedResults.length || searchResults.length})
-        </button>
-        <button
-          onClick={() => setCenterTab("flakehub")}
-          className={tabClass(centerTab === "flakehub")}
-        >
-          FlakeHub ({flakeHubResults.length})
-        </button>
-        <button
-          onClick={() => setCenterTab("launchers")}
-          className={tabClass(centerTab === "launchers")}
-        >
-          Launchers ({launchProfiles.length})
+          Workflow
         </button>
         <button
           onClick={() => setCenterTab("diff")}
@@ -138,10 +139,65 @@ export const CenterTabs: React.FC = () => {
         >
           Changes Diff ({diffs.length})
         </button>
+        <button
+          onClick={() => setCenterTab("launchers")}
+          className={tabClass(centerTab === "launchers")}
+        >
+          Launchers ({launchProfiles.length})
+        </button>
       </div>
 
       {/* Tab Content */}
-      <div className="flex-1 overflow-auto">
+      <div className="flex-1 overflow-auto flex flex-col">
+        {centerTab === "main" && (
+          <div className="p-6 max-w-4xl mx-auto w-full space-y-5">
+            <div>
+              <h2 className="text-base font-semibold">
+                {repoStatus ? `${repoStatus.name} (${repoStatus.branch})` : "Avalaunch"}
+              </h2>
+              <p className="text-xs text-gray-500 font-mono mt-0.5">
+                {repoStatus ? repoStatus.path : "No flake selected — pick one from the top dropdown."}
+              </p>
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-3 gap-3 text-xs">
+              {(
+                [
+                  ["modules", "Modules", `${modules.length} .nix files in workspace`],
+                  ["workflow", "Workflow", "Config (Yellow) ↔ Disk (Blue) graph"],
+                  ["diff", "Changes Diff", `${diffs.length} store / closure changes`],
+                  ["launchers", "Launchers", `${launchProfiles.length} pinned apps & GC roots`],
+                  ["discovered", "Discovered Flakes", `${discoveredFlakes.length} flakes found on disk`],
+                  ["search", "Search & Discovery", "Unified packages, options & snippets"],
+                  ["flakehub", "FlakeHub", "Browse public flake catalog"],
+                ] as const
+              ).map(([tab, title, desc]) => (
+                <button
+                  key={tab}
+                  onClick={() => setCenterTab(tab)}
+                  className="text-left p-3.5 rounded-[6px] border border-gray-300 dark:border-neutral-700 bg-[#fafafa] dark:bg-[#252526] hover:border-[#0067c0] hover:bg-white dark:hover:bg-[#2d2d2d] transition-colors"
+                >
+                  <div className="font-semibold text-[#0067c0] dark:text-blue-400">{title}</div>
+                  <div className="text-[11px] text-gray-500 mt-1">{desc}</div>
+                </button>
+              ))}
+              <button
+                onClick={() => useNixDockStore.getState().setTemplateModalOpen(true)}
+                className="text-left p-3.5 rounded-[6px] border border-gray-300 dark:border-neutral-700 bg-[#fafafa] dark:bg-[#252526] hover:border-[#0067c0] hover:bg-white dark:hover:bg-[#2d2d2d] transition-colors"
+              >
+                <div className="font-semibold">New Flake / Module</div>
+                <div className="text-[11px] text-gray-500 mt-1">Create module or compiler env</div>
+              </button>
+              <button
+                onClick={() => useNixDockStore.getState().setRunUriModalOpen(true)}
+                className="text-left p-3.5 rounded-[6px] border border-gray-300 dark:border-neutral-700 bg-[#fafafa] dark:bg-[#252526] hover:border-[#0067c0] hover:bg-white dark:hover:bg-[#2d2d2d] transition-colors"
+              >
+                <div className="font-semibold">Run from URI...</div>
+                <div className="text-[11px] text-gray-500 mt-1">Try a flake temporarily in /tmp</div>
+              </button>
+            </div>
+          </div>
+        )}
+        {centerTab === "workflow" && <WorkflowCanvas />}
         {centerTab === "modules" && !repoStatus && (
           <div className="h-full flex flex-col items-center justify-center p-8 text-center gap-3">
             <FolderOpen className="w-10 h-10 text-gray-400" />
@@ -627,16 +683,51 @@ export const CenterTabs: React.FC = () => {
 
         {centerTab === "launchers" && (
           <div className="p-2 space-y-2">
-            {launchProfiles.length === 0 ? (
+            {/* Color Legend + GC Scan */}
+            <div className="flex items-center justify-between gap-2 px-1 py-1 text-[11px] flex-wrap">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300 font-medium">
+                  Green: Local / Runnable
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300 font-medium">
+                  Blue: Garbage Collected
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 font-medium">
+                  Amber: Internet Cached
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300 font-medium">
+                  Red: Last Run Broken
+                </span>
+              </div>
+              <button
+                disabled={gcLaunchersLoading}
+                onClick={async () => {
+                  setGcLaunchersLoading(true);
+                  try {
+                    const list = await api.listDeadStoreCandidates();
+                    setGcLaunchers(list.slice(0, 40));
+                  } catch {
+                    // ignore
+                  } finally {
+                    setGcLaunchersLoading(false);
+                  }
+                }}
+                className="px-2 py-0.5 rounded-[4px] border border-blue-400 text-blue-700 dark:text-blue-300 hover:bg-blue-500/10 text-[11px] disabled:opacity-50"
+              >
+                {gcLaunchersLoading ? "Scanning GC..." : "Scan Garbage Collector"}
+              </button>
+            </div>
+
+            {launchProfiles.length === 0 && gcLaunchers.length === 0 ? (
               <div className="p-6 text-center text-gray-500 text-xs">
-                No pinned launchers yet. Use <strong>Run from URI... → Pin as Launcher</strong> to pin any runnable app.
+                No pinned launchers yet. Use <strong>Run from URI... → Pin as Launcher</strong> or click <strong>Scan Garbage Collector</strong>.
               </div>
             ) : (
               <table className="w-full text-left border-collapse text-xs">
                 <thead className="border-b border-gray-300 dark:border-neutral-700 text-[11px] text-gray-500">
                   <tr>
                     <th className="py-1.5 px-2">Name</th>
-                    <th className="py-1.5 px-2">URI</th>
+                    <th className="py-1.5 px-2">Source / URI</th>
                     <th className="py-1.5 px-2">Status</th>
                     <th className="py-1.5 px-2 text-right">Actions</th>
                   </tr>
@@ -655,11 +746,11 @@ export const CenterTabs: React.FC = () => {
                         <span
                           title={p.last_error || undefined}
                           className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-medium ${
-                            p.status.startsWith("Cached")
-                              ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
-                              : p.status.includes("Failed")
+                            p.status.includes("Failed")
                               ? "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300"
-                              : "bg-gray-100 text-gray-700 dark:bg-neutral-800 dark:text-neutral-300"
+                              : p.status.startsWith("Cached")
+                                ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+                                : "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300"
                           }`}
                         >
                           {p.status}
@@ -726,6 +817,37 @@ export const CenterTabs: React.FC = () => {
                           className="px-2 py-0.5 rounded-[4px] text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 text-[11px]"
                         >
                           Delete
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {gcLaunchers.map((g) => (
+                    <tr
+                      key={g.store_path}
+                      className="border-b border-gray-200 dark:border-neutral-800 hover:bg-blue-50/40 dark:hover:bg-blue-950/20"
+                    >
+                      <td className="py-1.5 px-2 font-medium">{g.name}</td>
+                      <td className="py-1.5 px-2 font-mono text-gray-500 truncate max-w-[220px]" title={g.store_path}>
+                        {g.store_path}
+                      </td>
+                      <td className="py-1.5 px-2">
+                        <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-medium bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300">
+                          Garbage Collected
+                        </span>
+                      </td>
+                      <td className="py-1.5 px-2 text-right space-x-1 whitespace-nowrap">
+                        <button
+                          onClick={async () => {
+                            try {
+                              await api.rescueDeadStoreItem(g.store_path, g.name, true);
+                              setGcLaunchers((prev) => prev.filter((x) => x.store_path !== g.store_path));
+                            } catch {
+                              // ignore
+                            }
+                          }}
+                          className="px-2 py-0.5 rounded-[4px] bg-blue-600 hover:bg-blue-700 text-white text-[11px]"
+                        >
+                          Rescue → GC Root + .nix
                         </button>
                       </td>
                     </tr>

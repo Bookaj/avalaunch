@@ -348,10 +348,21 @@ pub fn classify_nix_file(path: &Path, content: &str) -> String {
         return "home".to_string();
     }
 
-    if file_name == "flake.nix"
-        && (content.contains("devShells")
-            || content.contains("packages")
-            || content.contains("apps"))
+    if file_name == "shell.nix"
+        || file_name == "package.nix"
+        || (file_name == "flake.nix"
+            && (content.contains("devShells")
+                || content.contains("packages")
+                || content.contains("apps")))
+        || content.contains("pkgs.mkShell")
+        || content.contains("mkShell.override")
+        || content.contains("clangStdenv")
+        || content.contains("libcxxStdenv")
+        || content.contains("pkgsLLVM")
+        || content.contains("pkgsStatic")
+        || content.contains("pkgsCross")
+        || content.contains("wrapCC")
+        || content.contains("buildFHSEnv")
     {
         return "project".to_string();
     }

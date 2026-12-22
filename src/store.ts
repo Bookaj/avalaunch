@@ -21,6 +21,7 @@ import type {
   BatchLayoutMode,
   BatchPreview,
   AppLogEntry,
+  WorkflowGraph,
 } from "./types";
 
 const REPO_STORAGE_KEY = "nixdock_repo_path";
@@ -69,7 +70,7 @@ function loadDefaultInstallTarget(): Scope {
   return "system";
 }
 
-export type CenterTab = "modules" | "discovered" | "search" | "flakehub" | "launchers" | "diff";
+export type CenterTab = "main" | "modules" | "workflow" | "discovered" | "search" | "flakehub" | "launchers" | "diff";
 export type BottomTab = "errors" | "log" | "git" | "shell" | "app_logs";
 export type EditorMode =
   | "module"
@@ -153,6 +154,7 @@ interface NixDockState {
     currentItem: string;
   } | null;
   sudoPromptAction: "dry_build" | "switch" | "write_retry" | null;
+  workflowGraph: WorkflowGraph | null;
   pendingSudoRetry: ((pw: string) => Promise<void>) | null;
 
   discoveredFlakes: DiscoveredFlake[];
@@ -240,6 +242,7 @@ interface NixDockState {
   runRollback: () => Promise<void>;
   goToErrorLine: (file: string, line: number) => Promise<void>;
   pushCliError: (item: string, err: unknown) => void;
+  refreshWorkflowGraph: () => Promise<void>;
 }
 
 export const useNixDockStore = create<NixDockState>((set, get) => ({
@@ -256,7 +259,7 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
 
   centerTab: "modules",
   bottomTab: "errors",
-  bottomOpen: true,
+  bottomOpen: false,
 
   searchQuery: "",
   searchScope: "all",
@@ -299,6 +302,22 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
   buildOp: null,
   buildTerminal: null,
   sudoPromptAction: null,
+  workflowGraph: null,
+  refreshWorkflowGraph: async () => {
+    const st = get();
+    if (!st.repoStatus) return;
+    try {
+      const g = await api.buildWorkflowGraph(
+        st.modules,
+        st.repoStatus.branch || "HEAD",
+        st.repoStatus.git_dirty_count > 0,
+        st.dryBuildPassed
+      );
+      set({ workflowGraph: g });
+    } catch {
+      // keep previous graph on transient error
+    }
+  },
   pendingSudoRetry: null,
 
   discoveredFlakes: [],
@@ -320,7 +339,7 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
         },
       ],
       logs: [...s.logs, `[Error] ${item}: ${msg}`],
-      bottomOpen: true,
+      bottomOpen: false,
       bottomTab: "errors",
     }));
   },
@@ -1164,7 +1183,7 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
       busy: true,
       buildOp: "Dry-Build",
       buildTerminal: null,
-      bottomOpen: true,
+      bottomOpen: false,
       bottomTab: "log",
     });
     try {
@@ -1244,7 +1263,7 @@ export const useNixDockStore = create<NixDockState>((set, get) => ({
       busy: true,
       buildOp: "Switch",
       buildTerminal: null,
-      bottomOpen: true,
+      bottomOpen: false,
       bottomTab: "log",
     });
     try {

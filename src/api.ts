@@ -24,6 +24,7 @@ import type {
   BatchLayoutMode,
   BatchPreview,
   AppLogEntry,
+  CompilerEnvRequest,
 } from "./types";
 
 const isTauri = () =>
@@ -323,6 +324,11 @@ export const api = {
     if (isTauri()) return tauriInvoke("check_generated_imports_wired");
     return true;
   },
+  async previewCompilerEnv(request: CompilerEnvRequest): Promise<BatchPreview> {
+    if (isTauri()) return tauriInvoke("preview_compiler_env", { request });
+    requireBackendOrMock();
+    throw new Error("previewCompilerEnv requires Tauri backend");
+  },
   async getAppLogs(): Promise<AppLogEntry[]> {
     if (isTauri()) return tauriInvoke("get_app_logs");
     return [];
@@ -599,6 +605,105 @@ export const api = {
   async removeDesktopShortcut(id: string): Promise<LaunchProfile> {
     if (isTauri()) return tauriInvoke("remove_desktop_shortcut", { id });
     requireBackendOrMock();
+    throw new Error("Requires Tauri backend");
+  },
+  async buildWorkflowGraph(
+    modules: NixModule[],
+    repoRev: string,
+    dirty: boolean,
+    dryBuildPassed: boolean
+  ): Promise<import("./types").WorkflowGraph> {
+    if (isTauri()) {
+      return tauriInvoke("build_workflow_graph", {
+        modules,
+        repoRev,
+        dirty,
+        dryBuildPassed,
+      });
+    }
+    return {
+      repo_path: "",
+      host: "nixos",
+      revision: 1,
+      cache_hit: false,
+      has_conflict: false,
+      conflict_node_ids: [],
+      nodes: [],
+      edges: [],
+      profiling: {
+        source: "mock",
+        total_nodes: 0,
+        conflict_count: 0,
+        drifted_count: 0,
+        eval_profiler_available: false,
+        note: "Requires Tauri backend",
+      },
+    };
+  },
+  async loadWorkflowLayout(
+    repoPath: string
+  ): Promise<import("./types").WorkflowLayoutState | null> {
+    if (isTauri()) return tauriInvoke("load_workflow_layout", { repoPath });
+    return null;
+  },
+  async saveWorkflowLayout(
+    layout: import("./types").WorkflowLayoutState
+  ): Promise<void> {
+    if (isTauri()) return tauriInvoke("save_workflow_layout", { layout });
+  },
+  async listWorkflowOpcodes(): Promise<import("./types").WorkflowOpcodeSpec[]> {
+    if (isTauri()) return tauriInvoke("list_workflow_opcodes");
+    return [];
+  },
+  async dispatchWorkflowOpcode(
+    opcode: string,
+    syncState: import("./types").SyncState
+  ): Promise<import("./types").WorkflowOpcodeDispatchResult> {
+    if (isTauri()) {
+      return tauriInvoke("dispatch_workflow_opcode", { opcode, syncState });
+    }
+    return {
+      allowed: false,
+      opcode,
+      resolved_command: "",
+      message: "Requires Tauri backend",
+    };
+  },
+  async previewWorkflowPatch(
+    request: import("./types").WorkflowPatchRequest
+  ): Promise<import("./types").WorkflowPatchPreview> {
+    if (isTauri()) return tauriInvoke("preview_workflow_patch", { request });
+    return {
+      patch_nix: "",
+      syntax_ok: false,
+      validation_message: "Requires Tauri backend",
+      priority_value: 100,
+    };
+  },
+  async listDeadStoreCandidates(): Promise<
+    Array<{ store_path: string; name: string; hash: string }>
+  > {
+    if (isTauri()) return tauriInvoke("list_dead_store_candidates");
+    return [];
+  },
+  async rescueDeadStoreItem(
+    storePath: string,
+    appName: string,
+    enabled: boolean
+  ): Promise<{
+    app_name: string;
+    file_path: string;
+    source_kind: string;
+    enabled: boolean;
+    content: string;
+  }> {
+    if (isTauri()) {
+      return tauriInvoke("rescue_dead_store_item", {
+        storePath,
+        appName,
+        enabled,
+      });
+    }
     throw new Error("Requires Tauri backend");
   },
   async subscribeLogs(

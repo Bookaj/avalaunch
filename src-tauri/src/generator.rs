@@ -46,6 +46,10 @@ pub fn format_nix_import_path(repo_path: &str, module: &NixModule) -> Option<Str
         .unwrap_or("");
     if file_name == "flake.nix"
         || file_name == "generated-imports.nix"
+        || file_name == "shell.nix"
+        || file_name == "package.nix"
+        || file_name == "default.nix"
+        || module.kind == "project"
         || file_name.contains(".broken-")
     {
         return None;

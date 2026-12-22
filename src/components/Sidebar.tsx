@@ -1,24 +1,84 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
   FileCode2,
+  Folder,
+  FolderOpen,
   AlertTriangle,
-  Search,
-  History,
+  Package,
 } from "lucide-react";
 import { useNixDockStore } from "../store";
+import { api } from "../api";
+import type { NixModule } from "../types";
+
+interface FlakeLockEntry {
+  name: string;
+  source: string;
+}
+
+function parseFlakeLockInputs(raw: string): FlakeLockEntry[] {
+  try {
+    const parsed = JSON.parse(raw);
+    const rootInputs = parsed?.nodes?.root?.inputs ?? {};
+    return Object.entries(rootInputs)
+      .map(([name, nodeKey]) => {
+        const key = typeof nodeKey === "string" ? nodeKey : name;
+        const locked = parsed?.nodes?.[key]?.locked;
+        const source = locked
+          ? locked.owner && locked.repo
+            ? `${locked.owner}/${locked.repo}`
+            : locked.type || "locked"
+          : "input";
+        return { name, source };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    return [];
+  }
+}
+
+interface TreeNode {
+  name: string;
+  path: string;
+  dirs: Map<string, TreeNode>;
+  files: NixModule[];
+}
+
+function buildFileTree(modules: NixModule[], repoPath: string): TreeNode {
+  const root: TreeNode = { name: "", path: "", dirs: new Map(), files: [] };
+  const prefix = repoPath.endsWith("/") ? repoPath : `${repoPath}/`;
+  for (const m of modules) {
+    if (!m.path.startsWith(prefix)) continue;
+    const rel = m.path.slice(prefix.length);
+    const parts = rel.split("/").filter(Boolean);
+    if (parts.length === 0) continue;
+    let cur = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const seg = parts[i];
+      let next = cur.dirs.get(seg);
+      if (!next) {
+        next = {
+          name: seg,
+          path: cur.path ? `${cur.path}/${seg}` : seg,
+          dirs: new Map(),
+          files: [],
+        };
+        cur.dirs.set(seg, next);
+      }
+      cur = next;
+    }
+    cur.files.push(m);
+  }
+  return root;
+}
 
 export const Sidebar: React.FC<{ width?: number }> = ({ width = 224 }) => {
   const {
+    repoStatus,
     modules,
     selectedModuleId,
     selectModule,
-    searchResults,
-    discoveredFlakes,
-    selectDiscoveredFlake,
-    generations,
-    setCenterTab,
     experimentalEnabled,
     previewExperimentalAtomize,
     previewExperimentalMerge,
@@ -30,6 +90,9 @@ export const Sidebar: React.FC<{ width?: number }> = ({ width = 224 }) => {
     path: string;
     name: string;
   } | null>(null);
+  const [openInputs, setOpenInputs] = useState(true);
+  const [lockInputs, setLockInputs] = useState<FlakeLockEntry[]>([]);
+  const [openDirs, setOpenDirs] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     const close = () => setCtxMenu(null);
@@ -37,24 +100,29 @@ export const Sidebar: React.FC<{ width?: number }> = ({ width = 224 }) => {
     return () => window.removeEventListener("click", close);
   }, []);
 
-  const [openSys, setOpenSys] = useState(true);
-  const [openHome, setOpenHome] = useState(true);
-  const [openProjects, setOpenProjects] = useState(true);
-  const [openOther, setOpenOther] = useState(false);
-  const [openDiscovered, setOpenDiscovered] = useState(false);
-  const [openSearch, setOpenSearch] = useState(false);
-  const [openGens, setOpenGens] = useState(false);
+  useEffect(() => {
+    if (!repoStatus?.path) {
+      setLockInputs([]);
+      return;
+    }
+    api
+      .readFile(`${repoStatus.path}/flake.lock`)
+      .then((raw) => setLockInputs(parseFlakeLockInputs(raw)))
+      .catch(() => setLockInputs([]));
+  }, [repoStatus?.path, repoStatus?.lock_status]);
 
-  const systemMods = modules.filter((m) => m.kind === "system");
-  const homeMods = modules.filter((m) => m.kind === "home");
-  const projectMods = modules.filter((m) => m.kind === "project");
-  const otherMods = modules.filter((m) => m.kind === "module");
+  const tree = useMemo(
+    () => (repoStatus ? buildFileTree(modules, repoStatus.path) : null),
+    [modules, repoStatus]
+  );
 
-  const renderModItem = (m: (typeof modules)[0]) => {
+  const toggleDir = (dirPath: string) =>
+    setOpenDirs((prev) => ({ ...prev, [dirPath]: !prev[dirPath] }));
+
+  const renderFile = (m: NixModule, depth: number) => {
     const isSelected = m.id === selectedModuleId;
     const isError = m.status.startsWith("Error");
-    const fileName = m.rel_path.split("/").pop() || m.rel_path;
-
+    const fileName = m.path.split("/").pop() || m.rel_path;
     return (
       <button
         key={m.id}
@@ -64,7 +132,8 @@ export const Sidebar: React.FC<{ width?: number }> = ({ width = 224 }) => {
           e.preventDefault();
           setCtxMenu({ x: e.clientX, y: e.clientY, path: m.path, name: fileName });
         }}
-        className={`w-full text-left px-3 py-1 text-xs flex items-center gap-2 rounded-[4px] ${
+        style={{ paddingLeft: 10 + depth * 12 }}
+        className={`w-full text-left pr-2 py-0.5 text-xs flex items-center gap-1.5 rounded-[4px] ${
           isSelected
             ? "bg-[#0067c0]/15 text-[#0067c0] dark:text-blue-300 font-medium"
             : "hover:bg-gray-200/70 dark:hover:bg-neutral-800"
@@ -82,165 +151,119 @@ export const Sidebar: React.FC<{ width?: number }> = ({ width = 224 }) => {
     );
   };
 
+  const renderNode = (node: TreeNode, depth: number): React.ReactNode => {
+    const sortedDirs = [...node.dirs.values()].sort((a, b) =>
+      a.name.localeCompare(b.name)
+    );
+    const sortedFiles = [...node.files].sort((a, b) =>
+      (a.path.split("/").pop() || "").localeCompare(b.path.split("/").pop() || "")
+    );
+    return (
+      <>
+        {sortedDirs.map((dir) => {
+          const isOpen = openDirs[dir.path] ?? depth === 0;
+          return (
+            <div key={dir.path}>
+              <button
+                onClick={() => toggleDir(dir.path)}
+                style={{ paddingLeft: 6 + depth * 12 }}
+                className="w-full text-left pr-2 py-0.5 text-xs flex items-center gap-1.5 rounded-[4px] hover:bg-gray-200/70 dark:hover:bg-neutral-800 text-gray-700 dark:text-neutral-300"
+              >
+                {isOpen ? (
+                  <ChevronDown className="w-3 h-3 text-gray-400 shrink-0" />
+                ) : (
+                  <ChevronRight className="w-3 h-3 text-gray-400 shrink-0" />
+                )}
+                {isOpen ? (
+                  <FolderOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                ) : (
+                  <Folder className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                )}
+                <span className="truncate font-medium">{dir.name}</span>
+              </button>
+              {isOpen && renderNode(dir, depth + 1)}
+            </div>
+          );
+        })}
+        {sortedFiles.map((f) => renderFile(f, depth))}
+      </>
+    );
+  };
+
   return (
     <aside
       style={{ width }}
       className="shrink-0 bg-[#f7f7f7] dark:bg-[#1e1e1e] border-r border-gray-300 dark:border-neutral-700 overflow-y-auto p-1.5 select-none"
     >
-      {/* System (NixOS) */}
-      <button
-        onClick={() => setOpenSys(!openSys)}
-        className="w-full flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-gray-600 dark:text-neutral-400 hover:text-black dark:hover:text-white"
-      >
-        {openSys ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-        System (NixOS) ({systemMods.length})
-      </button>
-      {openSys && <div className="mb-2 space-y-0.5">{systemMods.map(renderModItem)}</div>}
-
-      {/* Home Manager */}
-      <button
-        onClick={() => setOpenHome(!openHome)}
-        className="w-full flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-gray-600 dark:text-neutral-400 hover:text-black dark:hover:text-white"
-      >
-        {openHome ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-        Home Manager ({homeMods.length})
-      </button>
-      {openHome && <div className="mb-2 space-y-0.5">{homeMods.map(renderModItem)}</div>}
-
-      {/* Projects & Standalone Flakes */}
-      <button
-        onClick={() => setOpenProjects(!openProjects)}
-        className="w-full flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-gray-600 dark:text-neutral-400 hover:text-black dark:hover:text-white"
-      >
-        {openProjects ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-        Projects &amp; Flakes ({projectMods.length})
-      </button>
-      {openProjects && <div className="mb-2 space-y-0.5">{projectMods.map(renderModItem)}</div>}
-
-      {/* Other Modules */}
-      <button
-        onClick={() => setOpenOther(!openOther)}
-        className="w-full flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-gray-600 dark:text-neutral-400 hover:text-black dark:hover:text-white"
-      >
-        {openOther ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-        Other Modules ({otherMods.length})
-      </button>
-      {openOther && <div className="mb-2 space-y-0.5">{otherMods.map(renderModItem)}</div>}
-
-      {/* Discovered Flakes */}
-      <button
-        onClick={() => {
-          setOpenDiscovered(!openDiscovered);
-          setCenterTab("discovered");
-        }}
-        className="w-full flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-gray-600 dark:text-neutral-400 hover:text-black dark:hover:text-white"
-      >
-        {openDiscovered ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-        Discovered Flakes ({discoveredFlakes.length})
-      </button>
-      {openDiscovered && discoveredFlakes.length > 0 && (
-        <div className="mb-2 space-y-0.5">
-          {discoveredFlakes.map((f) => (
-            <button
-              key={f.flake_path}
-              onClick={() => selectDiscoveredFlake(f)}
-              title={f.dir_path}
-              className="w-full text-left px-3 py-1 text-xs flex items-center gap-2 rounded-[4px] hover:bg-gray-200/70 dark:hover:bg-neutral-800"
-            >
-              <FileCode2 className="w-3.5 h-3.5 text-[#0067c0] shrink-0" />
-              <span className="truncate">{f.name}</span>
-            </button>
-          ))}
+      {/* Active flake tree */}
+      {!repoStatus ? (
+        <div className="px-2 py-3 text-xs text-gray-400">
+          Select a flake from the top dropdown.
         </div>
-      )}
-
-      {/* Search Results */}
-      <button
-        onClick={() => {
-          setOpenSearch(!openSearch);
-          setCenterTab("search");
-        }}
-        className="w-full flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-gray-600 dark:text-neutral-400 hover:text-black dark:hover:text-white"
-      >
-        {openSearch ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-        <Search className="w-3 h-3 mr-0.5" />
-        Search Results ({searchResults.length})
-      </button>
-      {openSearch && (
-        <div className="mb-2 pl-4 pr-1 space-y-0.5 text-xs text-gray-600 dark:text-neutral-400">
-          {searchResults.length === 0 ? (
-            <div className="py-1 italic text-[11px]">No active search</div>
-          ) : (
-            searchResults.slice(0, 6).map((r) => (
-              <div key={r.attr_path} className="truncate py-0.5">
-                {r.pname}
-              </div>
-            ))
-          )}
-        </div>
-      )}
-
-      {/* Generations & Rollbacks */}
-      <button
-        onClick={() => setOpenGens(!openGens)}
-        className="w-full flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-gray-600 dark:text-neutral-400 hover:text-black dark:hover:text-white"
-      >
-        {openGens ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-        <History className="w-3 h-3 mr-0.5" />
-        Generations ({generations.length})
-      </button>
-      {openGens && (
-        <div className="pl-3 pr-1 space-y-1 text-[11px]">
-          {generations.map((g) => (
-            <div
-              key={g.id}
-              className="px-2 py-1 rounded-[4px] bg-white dark:bg-[#252526] border border-gray-200 dark:border-neutral-700"
-            >
-              <div className="font-medium flex items-center justify-between">
-                <span>Gen {g.id}</span>
-                {g.current && (
-                  <span className="text-[10px] px-1 bg-[#0067c0]/15 text-[#0067c0] rounded">
-                    current
-                  </span>
-                )}
-              </div>
-              <div className="text-gray-500 text-[10px]">{g.date}</div>
+      ) : (
+        <>
+          {/* Flake Inputs (from flake.lock) */}
+          <button
+            onClick={() => setOpenInputs(!openInputs)}
+            className="w-full flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-gray-600 dark:text-neutral-400 hover:text-black dark:hover:text-white"
+          >
+            {openInputs ? (
+              <ChevronDown className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5" />
+            )}
+            <Package className="w-3.5 h-3.5 text-[#0067c0]" />
+            Inputs ({lockInputs.length})
+          </button>
+          {openInputs && (
+            <div className="space-y-0.5 mb-2">
+              {lockInputs.length === 0 ? (
+                <div className="px-3 py-1 text-[11px] text-gray-400">
+                  No flake.lock inputs
+                </div>
+              ) : (
+                lockInputs.map((inp) => (
+                  <div
+                    key={inp.name}
+                    title={inp.source}
+                    className="w-full text-left px-3 py-0.5 text-xs flex items-center justify-between gap-2 rounded-[4px] hover:bg-gray-200/70 dark:hover:bg-neutral-800"
+                  >
+                    <span className="truncate">{inp.name}</span>
+                    <span className="text-[10px] text-gray-400 truncate max-w-[85px]">
+                      {inp.source}
+                    </span>
+                  </div>
+                ))
+              )}
             </div>
-          ))}
-        </div>
+          )}
+
+          {/* Active repo file tree */}
+          <div className="px-1.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-gray-600 dark:text-neutral-400 truncate">
+            {repoStatus.name}
+          </div>
+          <div className="space-y-0.5">
+            {tree ? renderNode(tree, 0) : null}
+          </div>
+        </>
       )}
 
-      {ctxMenu && experimentalEnabled && (
+      {ctxMenu && (
         <div
           style={{ left: ctxMenu.x, top: ctxMenu.y }}
-          className="fixed z-50 w-52 bg-white dark:bg-[#2b2b2b] border border-gray-300 dark:border-neutral-700 rounded-[4px] shadow-lg py-1 text-xs"
-          onClick={(e) => e.stopPropagation()}
+          className="fixed z-50 bg-white dark:bg-[#2b2b2b] border border-gray-300 dark:border-neutral-700 rounded-[4px] shadow-lg py-1 text-xs min-w-[180px]"
         >
-          <div className="px-2.5 py-1 text-[10px] text-gray-500 border-b border-gray-200 dark:border-neutral-700 truncate font-mono">
-            {ctxMenu.name}
-          </div>
           <button
-            className="w-full text-left px-2.5 py-1.5 hover:bg-[#0067c0] hover:text-white"
-            onClick={() => {
-              previewExperimentalAtomize(ctxMenu.path);
-              setCtxMenu(null);
-            }}
+            onClick={() => previewExperimentalAtomize(ctxMenu.path)}
+            className="w-full text-left px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-neutral-700"
           >
-            Atomize (Snowpiercer 🧪)
+            Atomize (snowpiercer)
           </button>
           <button
-            className="w-full text-left px-2.5 py-1.5 hover:bg-[#0067c0] hover:text-white"
-            onClick={() => {
-              const selectedMod = modules.find((m) => m.id === selectedModuleId);
-              const sources =
-                selectedMod && selectedMod.path !== ctxMenu.path
-                  ? [selectedMod.path, ctxMenu.path]
-                  : [ctxMenu.path];
-              previewExperimentalMerge(sources);
-              setCtxMenu(null);
-            }}
+            onClick={() => previewExperimentalMerge([ctxMenu.path])}
+            className="w-full text-left px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-neutral-700"
           >
-            Merge (Snowman 🧪)
+            Merge (snowman)
           </button>
         </div>
       )}

@@ -50,11 +50,10 @@ export const SearchScopePills: React.FC<{ compact?: boolean }> = ({ compact = fa
             key={p.id}
             type="button"
             onClick={() => setSearchScope(p.id)}
-            className={`px-2 py-0.5 rounded-[4px] text-[11px] font-medium transition-colors border ${
-              active
-                ? "bg-[#0067c0] text-white border-[#0067c0]"
-                : "bg-white dark:bg-[#1e1e1e] text-gray-700 dark:text-neutral-300 border-gray-300 dark:border-neutral-700 hover:border-[#0067c0]"
-            }`}
+            className={`px-2 py-0.5 rounded-[4px] text-[11px] font-medium transition-colors border ${active
+              ? "bg-[#0067c0] text-white border-[#0067c0]"
+              : "bg-white dark:bg-[#1e1e1e] text-gray-700 dark:text-neutral-300 border-gray-300 dark:border-neutral-700 hover:border-[#0067c0]"
+              }`}
           >
             {p.label} ({p.count})
           </button>
@@ -122,13 +121,22 @@ export const UnifiedResultRow: React.FC<{
   const isStale = item.cache_status === "stale_ttl" || item.cache_status === "lock_mismatch";
   const isMissing = item.cache_status === "missing";
   const isChecked = Boolean(batchQueue[item.id]);
+  const [detailsOpen, setDetailsOpen] = React.useState(false);
+
+  const manualRunCmd = item.run_ref ? `nix run ${item.run_ref}` : null;
+  const manualSnippet =
+    item.snippet ||
+    (item.kind === "package"
+      ? `environment.systemPackages = with pkgs; [ ${item.title} ];`
+      : item.flake_ref
+        ? `# Add to flake.nix inputs:\n# ${item.title}.url = "${item.flake_ref}";`
+        : null);
 
   return (
     <div
-      className={`px-3 py-2 border-b last:border-b-0 border-gray-200 dark:border-neutral-800 hover:bg-gray-50 dark:hover:bg-neutral-800/50 flex items-center justify-between gap-2 ${
-        isMissing ? "opacity-80 bg-red-50/40 dark:bg-red-950/15" : ""
-      }`}
+      className={`border-b last:border-b-0 border-gray-200 dark:border-neutral-800 ${isMissing ? "opacity-80 bg-red-50/40 dark:bg-red-950/15" : ""}`}
     >
+      <div className="px-3 py-2 hover:bg-gray-50 dark:hover:bg-neutral-800/50 flex items-center justify-between gap-2">
       <input
         type="checkbox"
         checked={isChecked}
@@ -137,7 +145,11 @@ export const UnifiedResultRow: React.FC<{
         title={isMissing ? "Missing tombstone cannot be batch-installed" : "Select for batch install"}
         className="w-3.5 h-3.5 accent-[#0067c0] shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
       />
-      <div className="min-w-0 flex-1">
+      <div
+        onClick={() => setDetailsOpen((v) => !v)}
+        title="Click to show/hide details & manual install instructions"
+        className="min-w-0 flex-1 cursor-pointer"
+      >
         <div className="flex items-center gap-1.5 flex-wrap">
           <span className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold ${badge.cls}`}>
             {badge.label}
@@ -179,6 +191,11 @@ export const UnifiedResultRow: React.FC<{
         <div className="text-[11px] text-gray-600 dark:text-neutral-400 truncate mt-0.5">
           {item.description || item.subtitle}
         </div>
+        {(item.run_ref || item.flake_ref) && (
+          <div className="text-[10px] font-mono text-[#0067c0] dark:text-blue-400 truncate mt-0.5">
+            {item.run_ref || item.flake_ref}
+          </div>
+        )}
         {!compact && item.sub_options.length > 0 && (
           <div className="text-[10px] font-mono text-gray-500 mt-0.5 truncate">
             Sub-options: {item.sub_options.join(", ")}
@@ -205,6 +222,25 @@ export const UnifiedResultRow: React.FC<{
           >
             <Play className="w-3 h-3" />
             Run
+          </button>
+        )}
+
+        {item.kind === "launcher" && !isMissing && (item.run_ref || item.flake_ref) && (
+          <button
+            type="button"
+            title="Install launcher as a declarative flake module"
+            onClick={() => {
+              toggleBatchItem({
+                ...item,
+                kind: "package",
+                source: "launcher",
+              });
+              onActionDone?.();
+            }}
+            className="px-2 py-1 rounded-[4px] bg-[#0067c0] hover:bg-[#005a9e] text-white text-[11px] flex items-center gap-1"
+          >
+            <Plus className="w-3 h-3" />
+            Install
           </button>
         )}
 
@@ -322,6 +358,53 @@ export const UnifiedResultRow: React.FC<{
           </button>
         )}
       </div>
+      </div>
+
+      {detailsOpen && (
+        <div className="px-3 pb-2.5 pt-1.5 bg-[#fafafa] dark:bg-[#1e1e1e] border-t border-gray-200 dark:border-neutral-800 text-[11px] space-y-1.5">
+          {item.description && (
+            <div className="text-gray-700 dark:text-neutral-300 whitespace-pre-wrap">
+              {item.description}
+            </div>
+          )}
+          <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-gray-500">
+            <span><strong>Source:</strong> {item.source}</span>
+            <span><strong>Kind:</strong> {item.kind}</span>
+            {item.version && <span><strong>Version:</strong> {item.version}</span>}
+            <span><strong>Cache:</strong> {item.cache_status}</span>
+            {item.unfree_hint && <span className="text-amber-600">unfree</span>}
+          </div>
+          {manualRunCmd && (
+            <div className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-white dark:bg-[#252526] border border-gray-200 dark:border-neutral-700 font-mono text-[10px]">
+              <span className="truncate">{manualRunCmd}</span>
+              <button
+                type="button"
+                onClick={() => navigator.clipboard?.writeText(manualRunCmd)}
+                className="text-[#0067c0] hover:underline shrink-0"
+              >
+                Copy
+              </button>
+            </div>
+          )}
+          {manualSnippet && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10px] text-gray-500">
+                <span>Manual Nix snippet</span>
+                <button
+                  type="button"
+                  onClick={() => navigator.clipboard?.writeText(manualSnippet)}
+                  className="text-[#0067c0] hover:underline"
+                >
+                  Copy
+                </button>
+              </div>
+              <pre className="p-2 rounded bg-white dark:bg-[#252526] border border-gray-200 dark:border-neutral-700 font-mono text-[10px] overflow-x-auto">
+                {manualSnippet}
+              </pre>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };
