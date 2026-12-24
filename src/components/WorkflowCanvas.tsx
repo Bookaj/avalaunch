@@ -367,7 +367,13 @@ export const WorkflowCanvas: React.FC = () => {
         >
           <Background gap={16} size={1} />
           <Controls />
-          <MiniMap pannable zoomable />
+          <MiniMap
+            pannable
+            zoomable
+            style={{ backgroundColor: "#1f2937", border: "1px solid #374151" }}
+            maskColor="rgba(17, 24, 39, 0.72)"
+            nodeColor="#60a5fa"
+          />
         </ReactFlow>
 
         {selectedNode && (

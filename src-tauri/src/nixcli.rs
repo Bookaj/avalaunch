@@ -277,6 +277,9 @@ pub async fn run_dry_build(
             "",
             "nixos-rebuild",
             "dry-build",
+            "build",
+            "--out-link",
+            "/tmp/avalaunch-result",
             "--log-format",
             "internal-json",
             "--flake",
@@ -289,6 +292,9 @@ pub async fn run_dry_build(
         c.args([
             "nixos-rebuild",
             "dry-build",
+            "build",
+            "--out-link",
+            "/tmp/avalaunch-result",
             "--log-format",
             "internal-json",
             "--flake",
@@ -300,6 +306,9 @@ pub async fn run_dry_build(
             "nixos-rebuild",
             &[
                 "dry-build",
+                "build",
+                "--out-link",
+                "/tmp/avalaunch-result",
                 "--log-format",
                 "internal-json",
                 "--flake",
@@ -478,10 +487,15 @@ pub async fn run_dry_build(
 }
 
 pub async fn compute_diff(repo_path: &str) -> Result<Vec<DiffEntry>, String> {
-    let result_link = Path::new(repo_path).join("result");
-    if !result_link.exists() {
+    let repo_result = Path::new(repo_path).join("result");
+    let tmp_result = Path::new("/tmp/avalaunch-result").to_path_buf();
+    let result_link = if repo_result.exists() {
+        repo_result
+    } else if tmp_result.exists() {
+        tmp_result
+    } else {
         return Ok(Vec::new());
-    }
+    };
     let out = if which_exists("nvd") {
         Command::new("nvd")
             .args(["diff", "/run/current-system", &result_link.to_string_lossy()])

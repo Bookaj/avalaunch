@@ -228,6 +228,58 @@ pub fn score_package_candidate(
     score
 }
 
+/// Fast indexed lookup via `nix-search-tv print --indexes nixpkgs` when available.
+/// Falls back cleanly to `nix search` (returns `None`) if `nix-search-tv` is not installed.
+async fn try_nix_search_tv(nq: &NormalizedQuery, limits: &ResourceLimits) -> Option<Vec<SearchResult>> {
+    let args = ["print", "--indexes", "nixpkgs"];
+    let (mut cmd, unit) = build_scoped_command("nix-search-tv", &args, limits);
+    cmd.current_dir("/tmp")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+
+    let child = cmd.spawn().ok()?;
+    let pid = child.id();
+    let cancelled = register_active_job(&ACTIVE_SEARCH, unit.clone(), pid);
+    let out = wait_bounded_output(child, unit, limits, cancelled).await.ok()?;
+    clear_active_job(&ACTIVE_SEARCH, pid);
+    if !out.success {
+        return None;
+    }
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut ranked: Vec<(i32, SearchResult)> = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        let attr_path = trimmed
+            .strip_prefix("nixpkgs/")
+            .unwrap_or(trimmed)
+            .trim();
+        if attr_path.is_empty() {
+            continue;
+        }
+        let lower = attr_path.to_lowercase();
+        if !nq.tokens.iter().all(|t| lower.contains(t.as_str())) {
+            continue;
+        }
+        let pname = attr_path.rsplit('.').next().unwrap_or(attr_path).to_string();
+        let score = score_package_candidate(attr_path, &pname, "", nq);
+        ranked.push((
+            score,
+            SearchResult {
+                attr_path: attr_path.to_string(),
+                pname,
+                version: String::new(),
+                description: "via nix-search-tv".to_string(),
+            },
+        ));
+    }
+    if ranked.is_empty() {
+        return None;
+    }
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.attr_path.cmp(&b.1.attr_path)));
+    Some(ranked.into_iter().take(60).map(|(_, r)| r).collect())
+}
+
 pub async fn search_nixpkgs_ranked(
     repo_path: &str,
     query: &str,
@@ -245,6 +297,30 @@ pub async fn search_nixpkgs_ranked(
     cancel_active_search();
 
     let limits = ResourceLimits::search();
+
+    // Try fast pre-indexed `nix-search-tv` backend first (zero GUI change).
+    if let Some(fast_results) = try_nix_search_tv(&nq, &limits).await {
+        let records: Vec<PersistentPkgRecord> = fast_results
+            .iter()
+            .map(|r| PersistentPkgRecord {
+                key: format!("pkg:nixpkgs:{}", r.attr_path),
+                status: CacheFreshness::Fresh,
+                fetched_at: now_rfc.clone(),
+                fetched_epoch: now_epoch,
+                last_seen_at: now_rfc.clone(),
+                nixpkgs_rev: short_rev.clone(),
+                flake_lock_hash: lock_hash.clone(),
+                missing_reason: None,
+                payload: PersistentPkgPayload {
+                    attr_path: r.attr_path.clone(),
+                    pname: r.pname.clone(),
+                    version: r.version.clone(),
+                    description: r.description.clone(),
+                },
+            })
+            .collect();
+        return Ok((fast_results, records));
+    }
     let mut nix_args: Vec<&str> = vec![
         "--extra-experimental-features",
         "nix-command flakes",
@@ -505,8 +581,22 @@ pub async fn unified_search(
                     last_seen_at: Some(rec.last_seen_at),
                     flake_lock_hash: Some(rec.flake_lock_hash),
                     missing_reason: rec.missing_reason,
-                    flake_ref: Some(format!("nixpkgs#{}", rec.payload.pname)),
-                    run_ref: Some(format!("nixpkgs#{}", rec.payload.pname)),
+                    flake_ref: Some(format!(
+                        "nixpkgs#{}",
+                        if rec.payload.attr_path.trim().is_empty() {
+                            &rec.payload.pname
+                        } else {
+                            &rec.payload.attr_path
+                        }
+                    )),
+                    run_ref: Some(format!(
+                        "nixpkgs#{}",
+                        if rec.payload.attr_path.trim().is_empty() {
+                            &rec.payload.pname
+                        } else {
+                            &rec.payload.attr_path
+                        }
+                    )),
                     option_name: None,
                     sub_options: Vec::new(),
                     snippet: None,

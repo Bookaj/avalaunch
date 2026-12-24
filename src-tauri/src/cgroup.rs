@@ -7,42 +7,80 @@ use tokio::process::{Child, Command};
 #[derive(Debug, Clone)]
 pub struct ResourceLimits {
     pub tag: &'static str,
-    pub memory_high: &'static str,
-    pub memory_max: &'static str,
-    pub cpu_quota: &'static str,
+    pub memory_high: String,
+    pub memory_max: String,
+    pub cpu_quota: String,
     pub timeout_secs: u64,
     pub max_stdout_bytes: usize,
 }
 
+#[derive(Debug, Clone, serde::Deserialize, Default)]
+struct LocalLimitsOverride {
+    memory_high: Option<String>,
+    memory_max: Option<String>,
+    cpu_quota: Option<String>,
+}
+
+fn load_local_override() -> LocalLimitsOverride {
+    let mut ov = LocalLimitsOverride::default();
+    if let Ok(home) = std::env::var("HOME") {
+        let path = std::path::PathBuf::from(home).join(".config/avalaunch/limits.json");
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            if let Ok(parsed) = serde_json::from_str::<LocalLimitsOverride>(&raw) {
+                ov = parsed;
+            }
+        }
+    }
+    if let Ok(v) = std::env::var("AVALAUNCH_MEMORY_HIGH") {
+        if !v.trim().is_empty() {
+            ov.memory_high = Some(v.trim().to_string());
+        }
+    }
+    if let Ok(v) = std::env::var("AVALAUNCH_MEMORY_MAX") {
+        if !v.trim().is_empty() {
+            ov.memory_max = Some(v.trim().to_string());
+        }
+    }
+    if let Ok(v) = std::env::var("AVALAUNCH_CPU_QUOTA") {
+        if !v.trim().is_empty() {
+            ov.cpu_quota = Some(v.trim().to_string());
+        }
+    }
+    ov
+}
+
 impl ResourceLimits {
     pub fn search() -> Self {
+        let ov = load_local_override();
         Self {
             tag: "search",
-            memory_high: "1536M",
-            memory_max: "2G",
-            cpu_quota: "150%",
+            memory_high: ov.memory_high.unwrap_or_else(|| "1536M".to_string()),
+            memory_max: ov.memory_max.unwrap_or_else(|| "2G".to_string()),
+            cpu_quota: ov.cpu_quota.unwrap_or_else(|| "150%".to_string()),
             timeout_secs: 15,
             max_stdout_bytes: 8 * 1024 * 1024, // 8 MB cap on raw nix search JSON
         }
     }
 
     pub fn eval() -> Self {
+        let ov = load_local_override();
         Self {
             tag: "eval",
-            memory_high: "2G",
-            memory_max: "3G",
-            cpu_quota: "150%",
+            memory_high: ov.memory_high.unwrap_or_else(|| "2G".to_string()),
+            memory_max: ov.memory_max.unwrap_or_else(|| "3G".to_string()),
+            cpu_quota: ov.cpu_quota.unwrap_or_else(|| "150%".to_string()),
             timeout_secs: 20,
             max_stdout_bytes: 16 * 1024 * 1024, // 16 MB cap
         }
     }
 
     pub fn build_or_run(tag: &'static str) -> Self {
+        let ov = load_local_override();
         Self {
             tag,
-            memory_high: "4G",
-            memory_max: "6G",
-            cpu_quota: "200%",
+            memory_high: ov.memory_high.unwrap_or_else(|| "4G".to_string()),
+            memory_max: ov.memory_max.unwrap_or_else(|| "6G".to_string()),
+            cpu_quota: ov.cpu_quota.unwrap_or_else(|| "200%".to_string()),
             timeout_secs: 0,
             max_stdout_bytes: 0,
         }
@@ -317,9 +355,9 @@ mod tests {
     async fn enforces_timeout_and_kills_scope() {
         let limits = ResourceLimits {
             tag: "test-timeout",
-            memory_high: "64M",
-            memory_max: "128M",
-            cpu_quota: "100%",
+            memory_high: "64M".to_string(),
+            memory_max: "128M".to_string(),
+            cpu_quota: "100%".to_string(),
             timeout_secs: 1,
             max_stdout_bytes: 1024 * 1024,
         };
@@ -342,9 +380,9 @@ mod tests {
     async fn enforces_stdout_byte_cap() {
         let limits = ResourceLimits {
             tag: "test-cap",
-            memory_high: "64M",
-            memory_max: "128M",
-            cpu_quota: "100%",
+            memory_high: "64M".to_string(),
+            memory_max: "128M".to_string(),
+            cpu_quota: "100%".to_string(),
             timeout_secs: 5,
             max_stdout_bytes: 1024 * 1024, // 1 MB cap
         };

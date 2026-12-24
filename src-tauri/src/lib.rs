@@ -1272,6 +1272,178 @@ fn remove_avalaunch_gcroot(app_name: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn get_local_limits() -> serde_json::Value {
+    let path = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()))
+        .join(".config/avalaunch/limits.json");
+    if let Ok(raw) = std::fs::read_to_string(path) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+            return v;
+        }
+    }
+    serde_json::json!({
+        "memory_high": "4G",
+        "memory_max": "6G",
+        "cpu_quota": "200%"
+    })
+}
+
+#[tauri::command]
+fn save_local_limits(
+    memory_high: String,
+    memory_max: String,
+    cpu_quota: String,
+) -> Result<(), String> {
+    let dir = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()))
+        .join(".config/avalaunch");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create config dir: {e}"))?;
+    let json = serde_json::json!({
+        "memory_high": memory_high.trim(),
+        "memory_max": memory_max.trim(),
+        "cpu_quota": cpu_quota.trim()
+    });
+    std::fs::write(
+        dir.join("limits.json"),
+        serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("Failed to write limits.json: {e}"))
+}
+
+#[tauri::command]
+fn clear_avalaunch_cache() -> Result<usize, String> {
+    let dir = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()))
+        .join(".cache/avalaunch");
+    if !dir.exists() {
+        return Ok(0);
+    }
+    let mut removed = 0usize;
+    for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
+        let p = entry.path();
+        if p.is_file() && std::fs::remove_file(&p).is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+#[derive(serde::Serialize)]
+struct InstalledApp {
+    name: String,
+    exec: String,
+    desktop_file: String,
+}
+
+#[tauri::command]
+fn list_installed_desktop_apps() -> Vec<InstalledApp> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let dirs = [
+        "/run/current-system/sw/share/applications".to_string(),
+        format!("{home}/.nix-profile/share/applications"),
+        format!("{home}/.local/share/applications"),
+    ];
+    let mut seen = std::collections::HashSet::new();
+    let mut apps = Vec::new();
+    for d in dirs {
+        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("desktop") {
+                continue;
+            }
+            let Ok(raw) = std::fs::read_to_string(&p) else { continue };
+            let mut name = None;
+            let mut exec = None;
+            let mut no_display = false;
+            for line in raw.lines() {
+                let t = line.trim();
+                if t.starts_with('[') && t != "[Desktop Entry]" {
+                    break;
+                }
+                if let Some(v) = t.strip_prefix("Name=") {
+                    if name.is_none() {
+                        name = Some(v.trim().to_string());
+                    }
+                } else if let Some(v) = t.strip_prefix("Exec=") {
+                    if exec.is_none() {
+                        let cleaned = v
+                            .split_whitespace()
+                            .filter(|a| !a.starts_with('%'))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        exec = Some(cleaned);
+                    }
+                } else if t == "NoDisplay=true" || t == "Hidden=true" {
+                    no_display = true;
+                }
+            }
+            if no_display {
+                continue;
+            }
+            if let (Some(n), Some(e)) = (name, exec) {
+                if !n.is_empty() && !e.is_empty() && seen.insert(n.to_lowercase()) {
+                    apps.push(InstalledApp {
+                        name: n,
+                        exec: e,
+                        desktop_file: p.to_string_lossy().to_string(),
+                    });
+                }
+            }
+        }
+    }
+    apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    apps
+}
+
+#[tauri::command]
+fn launch_desktop_app(exec_cmd: String) -> Result<(), String> {
+    let parts: Vec<&str> = exec_cmd.split_whitespace().collect();
+    let Some((prog, args)) = parts.split_first() else {
+        return Err("Empty Exec command".to_string());
+    };
+    std::process::Command::new(prog)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed to launch '{prog}': {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn run_store_path(store_path: String) -> Result<String, String> {
+    let expanded = if let Some(rest) = store_path.strip_prefix("~/") {
+        let home = std::env::var("HOME").unwrap_or_default();
+        format!("{home}/{rest}")
+    } else {
+        store_path
+    };
+    let bin_dir = std::path::Path::new(&expanded).join("bin");
+    let entries = std::fs::read_dir(&bin_dir)
+        .map_err(|_| format!("No bin/ directory in {expanded}"))?;
+    let mut bins: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() || p.is_symlink())
+        .collect();
+    bins.sort();
+    let Some(exe) = bins.first() else {
+        return Err(format!("No executables found in {}", bin_dir.display()));
+    };
+    let name = exe
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("app")
+        .to_string();
+    std::process::Command::new(exe)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed to launch {}: {e}", exe.display()))?;
+    Ok(name)
+}
+
+#[tauri::command]
 fn clear_app_logs() -> Result<(), String> {
     logger::clear_logs()
 }
@@ -1363,6 +1535,12 @@ pub fn run() {
             generate_flake_app_module,
             list_avalaunch_gcroots,
             remove_avalaunch_gcroot,
+            get_local_limits,
+            save_local_limits,
+            clear_avalaunch_cache,
+            list_installed_desktop_apps,
+            launch_desktop_app,
+            run_store_path,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

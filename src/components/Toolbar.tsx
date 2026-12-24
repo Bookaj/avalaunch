@@ -687,6 +687,16 @@ export const Toolbar: React.FC = () => {
                   Find Error (Bisect)
                 </button>
               )}
+              <div className="my-1 border-t border-gray-200 dark:border-neutral-700" />
+              <button
+                onClick={() => {
+                  window.dispatchEvent(new Event("avalaunch-open-settings"));
+                  setMoreMenuOpen(false);
+                }}
+                className="w-full text-left px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-neutral-700 flex items-center gap-2"
+              >
+                Settings...
+              </button>
             </div>
           )}
         </div>

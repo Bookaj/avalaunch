@@ -10,6 +10,7 @@ import { StatusBar } from "./components/StatusBar";
 import { NewTemplateModal } from "./components/NewTemplateModal";
 import { RunUriModal } from "./components/RunUriModal";
 import { MigrateWorkspaceModal } from "./components/MigrateWorkspaceModal";
+import { SettingsModal } from "./components/SettingsModal";
 import { PasswordModal } from "./components/PasswordModal";
 import { BuildProgressBar } from "./components/BuildProgressBar";
 import { BatchStagingBar } from "./components/BatchStagingBar";
@@ -46,6 +47,13 @@ export const App: React.FC = () => {
   const editorDirty = useNixDockStore((s) => s.editorDirty);
   const [layout, setLayout] = useState(loadLayout);
   const [migrateOpen, setMigrateOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  useEffect(() => {
+    const open = () => setSettingsOpen(true);
+    window.addEventListener("avalaunch-open-settings", open);
+    return () => window.removeEventListener("avalaunch-open-settings", open);
+  }, []);
 
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -146,6 +154,7 @@ export const App: React.FC = () => {
       <NewTemplateModal />
       <RunUriModal />
       <MigrateWorkspaceModal open={migrateOpen} onClose={() => setMigrateOpen(false)} />
+      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <PasswordModal />
     </div>
   );

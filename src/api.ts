@@ -706,6 +706,51 @@ export const api = {
     }
     throw new Error("Requires Tauri backend");
   },
+  async getLocalLimits(): Promise<{
+    memory_high: string;
+    memory_max: string;
+    cpu_quota: string;
+  }> {
+    if (isTauri()) return tauriInvoke("get_local_limits");
+    return { memory_high: "4G", memory_max: "6G", cpu_quota: "200%" };
+  },
+  async saveLocalLimits(
+    memoryHigh: string,
+    memoryMax: string,
+    cpuQuota: string
+  ): Promise<void> {
+    if (isTauri()) {
+      return tauriInvoke("save_local_limits", {
+        memoryHigh,
+        memoryMax,
+        cpuQuota,
+      });
+    }
+  },
+  async clearAvalaunchCache(): Promise<number> {
+    if (isTauri()) return tauriInvoke("clear_avalaunch_cache");
+    return 0;
+  },
+  async listInstalledDesktopApps(): Promise<
+    Array<{ name: string; exec: string; desktop_file: string }>
+  > {
+    if (isTauri()) return tauriInvoke("list_installed_desktop_apps");
+    return [];
+  },
+  async launchDesktopApp(execCmd: string): Promise<void> {
+    if (isTauri()) return tauriInvoke("launch_desktop_app", { execCmd });
+  },
+  async runStorePath(storePath: string): Promise<string> {
+    if (isTauri()) return tauriInvoke("run_store_path", { storePath });
+    throw new Error("Requires Tauri backend");
+  },
+  async listAvalaunchGcroots(): Promise<string[]> {
+    if (isTauri()) return tauriInvoke("list_avalaunch_gcroots");
+    return [];
+  },
+  async removeAvalaunchGcroot(appName: string): Promise<void> {
+    if (isTauri()) return tauriInvoke("remove_avalaunch_gcroot", { appName });
+  },
   async subscribeLogs(
     cb: (line: string) => void,
     onRaw?: (line: string) => void
